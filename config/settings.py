@@ -75,6 +75,10 @@ class Config:
     web_search_max_results: int
     web_search_max_total_results: int
     web_search_context_size: str  # low | medium | high
+    # Reasoning control (OpenRouter ``reasoning.effort``); None = parameter is not sent
+    reasoning_effort: Optional[str] = None
+    # Chat messages before/after the quote (or last N) used as context for answers
+    inline_context_messages: int = 10
     
     @classmethod
     def from_env(cls) -> "Config":
@@ -131,8 +135,21 @@ class Config:
         web_search_max_total_results = cls._get_int_env("WEB_SEARCH_MAX_TOTAL_RESULTS", default=3)
         web_search_context_size = os.getenv("WEB_SEARCH_CONTEXT_SIZE", "low").strip().lower()
         
+        # Reasoning effort: empty / "default" means "do not send the parameter"
+        reasoning_effort = os.getenv("REASONING_EFFORT", "").strip().lower() or None
+        if reasoning_effort == "default":
+            reasoning_effort = None
+        # Keep in sync with OpenAIClient._VALID_REASONING_EFFORTS
+        valid_reasoning_efforts = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+        if reasoning_effort is not None and reasoning_effort not in valid_reasoning_efforts:
+            raise ValueError(
+                f"REASONING_EFFORT must be empty, 'default' or one of "
+                f"{sorted(valid_reasoning_efforts)}, got: {reasoning_effort}"
+            )
+        inline_context_messages = cls._get_int_env("INLINE_CONTEXT_MESSAGES", default=10)
         # Validate positive values
         cls._validate_positive("MAX_TOKENS", max_tokens)
+        cls._validate_positive("INLINE_CONTEXT_MESSAGES", inline_context_messages)
         cls._validate_positive("STORAGE_PERIOD_HOURS", storage_period_hours)
         cls._validate_positive("ANALYSIS_PERIOD_HOURS", analysis_period_hours)
         cls._validate_positive("ANAL_PERIOD_HOURS", anal_period_hours)
@@ -203,6 +220,8 @@ class Config:
             web_search_max_results=web_search_max_results,
             web_search_max_total_results=web_search_max_total_results,
             web_search_context_size=web_search_context_size,
+            reasoning_effort=reasoning_effort,
+            inline_context_messages=inline_context_messages,
         )
     
     @staticmethod

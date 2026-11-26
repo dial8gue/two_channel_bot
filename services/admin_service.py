@@ -27,6 +27,8 @@ class AdminService:
     CONFIG_MAX_TOKENS = "max_tokens"
     CONFIG_INLINE_MAX_TOKENS = "inline_max_tokens"
     CONFIG_VISION_MAX_TOKENS = "vision_max_tokens"
+    CONFIG_INLINE_CONTEXT_MESSAGES = "inline_context_messages"
+    CONFIG_REASONING_EFFORT = "reasoning_effort"
     CONFIG_INLINE_DEBOUNCE_SECONDS = "inline_debounce_seconds"
     CONFIG_GUEST_MODE_ENABLED = "guest_mode_enabled"
     CONFIG_GUEST_DEBOUNCE_SECONDS = "guest_debounce_seconds"
@@ -506,6 +508,39 @@ class AdminService:
         """Return persisted VISION_MAX_TOKENS override, or None if not set."""
         return await self._get_optional_int(self.CONFIG_VISION_MAX_TOKENS)
     
+    async def set_inline_context_messages(self, value: int) -> None:
+        """Set INLINE_CONTEXT_MESSAGES: messages around the quote used as /ask context."""
+        await self._set_positive_int(self.CONFIG_INLINE_CONTEXT_MESSAGES, value, "inline_context_messages")
+
+    async def get_inline_context_messages(self) -> Optional[int]:
+        """Return persisted INLINE_CONTEXT_MESSAGES override, or None if not set."""
+        return await self._get_optional_int(self.CONFIG_INLINE_CONTEXT_MESSAGES)
+
+    async def set_reasoning_effort(self, value: Optional[str]) -> None:
+        """
+        Persist reasoning effort override.
+
+        ``None`` is stored as the literal "default" ("do not send the parameter"),
+        so it can override a REASONING_EFFORT value coming from the environment.
+        Validation is delegated to OpenAIClient.
+        """
+        try:
+            stored = value.strip().lower() if value and value.strip() else "default"
+            await self.config_repository.set(key=self.CONFIG_REASONING_EFFORT, value=stored)
+            logger.info("Reasoning effort updated", extra={"reasoning_effort": stored})
+        except Exception as e:
+            logger.error(f"Failed to set reasoning effort: {e}", extra={"value": value}, exc_info=True)
+            raise
+
+    async def get_reasoning_effort(self) -> Optional[str]:
+        """Return persisted reasoning effort override ("default" included), or None if unset."""
+        try:
+            value = await self.config_repository.get(self.CONFIG_REASONING_EFFORT)
+            return value if value else None
+        except Exception as e:
+            logger.error(f"Failed to get reasoning effort: {e}", exc_info=True)
+            return None
+
     async def set_inline_debounce_seconds(self, value: int) -> None:
         """Set INLINE_DEBOUNCE_SECONDS for /ask anti-spam."""
         await self._set_positive_int(
@@ -845,6 +880,10 @@ class AdminService:
             stats['inline_max_tokens'] = inline_max_tokens if inline_max_tokens is not None else "Default (from env)"
             vision_max_tokens = await self.get_vision_max_tokens()
             stats['vision_max_tokens'] = vision_max_tokens if vision_max_tokens is not None else "Default (from env)"
+            inline_context_messages = await self.get_inline_context_messages()
+            stats['inline_context_messages'] = inline_context_messages if inline_context_messages is not None else "Default (from env)"
+            reasoning_effort = await self.get_reasoning_effort()
+            stats['reasoning_effort'] = reasoning_effort if reasoning_effort else "Default (from env)"
             inline_debounce = await self.get_inline_debounce_seconds()
             stats['inline_debounce_seconds'] = inline_debounce if inline_debounce is not None else "Default (from env)"
             

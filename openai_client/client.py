@@ -33,7 +33,7 @@ class OpenAIClientError(Exception):
 class OpenAIClient:
     """Client for interacting with OpenAI API to analyze messages."""
     
-    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4o-mini", classifier_model: str = "deepseek/deepseek-chat", max_tokens: int = 4000, inline_max_tokens: int = 500, timezone: Optional[str] = None, vision_model: str = "google/gemini-2.5-flash", vision_enabled: bool = True, vision_max_tokens: int = 2000, web_search_enabled: bool = False, web_search_engine: str = "exa", web_search_max_results: int = 3, web_search_max_total_results: int = 3, web_search_context_size: str = "low"):
+    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4o-mini", classifier_model: str = "deepseek/deepseek-chat", max_tokens: int = 4000, inline_max_tokens: int = 500, timezone: Optional[str] = None, vision_model: str = "google/gemini-2.5-flash", vision_enabled: bool = True, vision_max_tokens: int = 2000, web_search_enabled: bool = False, web_search_engine: str = "exa", web_search_max_results: int = 3, web_search_max_total_results: int = 3, web_search_context_size: str = "low", reasoning_effort: Optional[str] = None, inline_context_messages: int = 10):
         """
         Initialize OpenAI client.
         
@@ -53,6 +53,10 @@ class OpenAIClient:
             web_search_max_results: Max results per single search call
             web_search_max_total_results: Max total results across all search calls in a request
             web_search_context_size: Context size per result: low | medium | high
+            reasoning_effort: Optional OpenRouter ``reasoning.effort`` for the main model
+                (none | minimal | low | medium | high | xhigh | max). None = provider default.
+            inline_context_messages: How many chat messages before and after the quoted
+                message (or the last N without a quote) are used as context for answers
         """
         import httpx
         # Read timeout resets on each chunk received, so long generation won't be interrupted
@@ -75,6 +79,10 @@ class OpenAIClient:
         self.web_search_max_results = int(web_search_max_results)
         self.web_search_max_total_results = int(web_search_max_total_results)
         self.web_search_context_size = web_search_context_size
+        self.reasoning_effort = self._normalize_reasoning_effort(reasoning_effort)
+        if inline_context_messages <= 0:
+            raise ValueError("inline_context_messages must be positive")
+        self.inline_context_messages = int(inline_context_messages)
         logger.info(
             "OpenAI client initialized",
             extra={
@@ -92,6 +100,8 @@ class OpenAIClient:
                 "web_search_max_results": self.web_search_max_results,
                 "web_search_max_total_results": self.web_search_max_total_results,
                 "web_search_context_size": web_search_context_size,
+                "reasoning_effort": self.reasoning_effort,
+                "inline_context_messages": self.inline_context_messages,
             }
         )
     
@@ -245,6 +255,70 @@ class OpenAIClient:
     def get_vision_max_tokens(self) -> int:
         """Return current vision_max_tokens."""
         return self.vision_max_tokens
+
+    def set_inline_context_messages(self, value: int) -> None:
+        """Change how many messages around the quote are used as context for /ask answers."""
+        if value <= 0:
+            raise ValueError("inline_context_messages must be positive")
+        old = self.inline_context_messages
+        self.inline_context_messages = int(value)
+        logger.info(
+            "inline_context_messages changed",
+            extra={"old": old, "new": self.inline_context_messages},
+        )
+
+    def get_inline_context_messages(self) -> int:
+        """Return N: messages before/after the quote (or last N) used as /ask context."""
+        return self.inline_context_messages
+
+    # ------------------------------------------------------------------ #
+    # Reasoning control (OpenRouter ``reasoning`` request parameter)     #
+    # ------------------------------------------------------------------ #
+
+    _VALID_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+    @classmethod
+    def _normalize_reasoning_effort(cls, value: Optional[str]) -> Optional[str]:
+        """Validate effort; empty value / "default" means "do not send"."""
+        if value is None:
+            return None
+        value = value.strip().lower()
+        if value in ("", "default"):
+            return None
+        if value not in cls._VALID_REASONING_EFFORTS:
+            raise ValueError(
+                f"reasoning_effort must be one of {sorted(cls._VALID_REASONING_EFFORTS)} "
+                f"or empty, got: {value}"
+            )
+        return value
+
+    def set_reasoning_effort(self, value: Optional[str]) -> None:
+        """Change reasoning effort for the main model. None/"" resets to provider default."""
+        old = self.reasoning_effort
+        self.reasoning_effort = self._normalize_reasoning_effort(value)
+        logger.info(
+            "reasoning_effort changed",
+            extra={"old": old, "new": self.reasoning_effort},
+        )
+
+    def get_reasoning_effort(self) -> Optional[str]:
+        """Return current reasoning effort (None = provider default)."""
+        return self.reasoning_effort
+
+    def _extra_body_kwargs(self, web_tool: Optional[dict] = None) -> dict:
+        """
+        Build ``extra_body`` kwargs for chat.completions.create.
+
+        Merges the OpenRouter web search tool and the ``reasoning`` parameter
+        so they do not overwrite each other. Returns an empty dict when there is
+        nothing to send, which keeps requests identical to the previous behaviour.
+        """
+        body: dict = {}
+        if web_tool is not None:
+            body["tools"] = [web_tool]
+        if self.reasoning_effort:
+            body["reasoning"] = {"effort": self.reasoning_effort}
+        return {"extra_body": body} if body else {}
 
     # ------------------------------------------------------------------ #
     # Web Search (OpenRouter server tool) configuration                  #
@@ -605,7 +679,8 @@ class OpenAIClient:
                     {"role": "user", "content": prompt}
                 ],
                 max_tokens=self.max_tokens,
-                temperature=0.7
+                temperature=0.7,
+                **self._extra_body_kwargs()
             )
             
             analysis = response.choices[0].message.content
@@ -775,7 +850,8 @@ class OpenAIClient:
                     {"role": "user", "content": prompt}
                 ],
                 max_tokens=self.inline_max_tokens,
-                temperature=0.8
+                temperature=0.8,
+                **self._extra_body_kwargs()
             )
             
             answer = response.choices[0].message.content
@@ -840,7 +916,12 @@ class OpenAIClient:
         sorted_messages = sorted(messages, key=lambda m: m.timestamp)
         
         if reply_timestamp and sorted_messages:
-            reply_ts_naive = reply_timestamp.replace(tzinfo=None) if reply_timestamp.tzinfo else reply_timestamp
+            # DB timestamps are naive local time (datetime.fromtimestamp), so an aware
+            # reply timestamp must be converted to local time, not just stripped.
+            reply_ts_naive = (
+                reply_timestamp.astimezone().replace(tzinfo=None)
+                if reply_timestamp.tzinfo else reply_timestamp
+            )
             target_idx = 0
             for i, msg in enumerate(sorted_messages):
                 msg_ts_naive = msg.timestamp.replace(tzinfo=None) if msg.timestamp.tzinfo else msg.timestamp
@@ -849,8 +930,9 @@ class OpenAIClient:
                 else:
                     break
             
-            start_idx = max(0, target_idx - 10)
-            end_idx = min(len(sorted_messages), target_idx + 11)
+            n = self.inline_context_messages
+            start_idx = max(0, target_idx - n)
+            end_idx = min(len(sorted_messages), target_idx + n + 1)
             recent_messages = sorted_messages[start_idx:end_idx]
             
             logger.debug(
@@ -863,7 +945,7 @@ class OpenAIClient:
                 }
             )
         else:
-            recent_messages = sorted_messages[-10:]
+            recent_messages = sorted_messages[-self.inline_context_messages:]
         
         message_lines = []
         for msg in recent_messages:
@@ -917,9 +999,9 @@ class OpenAIClient:
                 "max_tokens": self.inline_max_tokens,
                 "temperature": 0.8,
             }
-            web_tool = self._build_web_search_tool()
-            if web_tool is not None:
-                request_kwargs["extra_body"] = {"tools": [web_tool]}
+            request_kwargs.update(
+                self._extra_body_kwargs(self._build_web_search_tool())
+            )
             
             response = await self.client.chat.completions.create(**request_kwargs)
             

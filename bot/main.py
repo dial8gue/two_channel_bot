@@ -129,6 +129,8 @@ async def main() -> None:
             web_search_max_results=config.web_search_max_results,
             web_search_max_total_results=config.web_search_max_total_results,
             web_search_context_size=config.web_search_context_size,
+            reasoning_effort=config.reasoning_effort,
+            inline_context_messages=config.inline_context_messages,
         )
         
         # Check if there's a saved model in database and apply it
@@ -161,6 +163,7 @@ async def main() -> None:
             ("max_tokens", openai_client.set_max_tokens, "max_tokens"),
             ("inline_max_tokens", openai_client.set_inline_max_tokens, "inline_max_tokens"),
             ("vision_max_tokens", openai_client.set_vision_max_tokens, "vision_max_tokens"),
+            ("inline_context_messages", openai_client.set_inline_context_messages, "inline_context_messages"),
         ]:
             saved = await config_repository.get(cfg_key)
             if saved:
@@ -170,6 +173,17 @@ async def main() -> None:
                 except (ValueError, TypeError) as e:
                     logger.warning(f"Invalid saved {label}='{saved}' in database: {e}")
         
+        # Saved reasoning effort (value "default" means "do not send the parameter")
+        saved_reasoning = await config_repository.get("reasoning_effort")
+        if saved_reasoning is not None:
+            try:
+                openai_client.set_reasoning_effort(saved_reasoning)
+                logger.info(
+                    f"Loaded saved reasoning_effort from database: "
+                    f"{openai_client.get_reasoning_effort() or 'default'}"
+                )
+            except ValueError as e:
+                logger.warning(f"Invalid saved reasoning_effort='{saved_reasoning}': {e}")
         # Check if there's a saved classifier model in database and apply it
         saved_classifier = await config_repository.get("classifier_model")
         if saved_classifier:

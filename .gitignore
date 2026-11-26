@@ -140,7 +140,7 @@ cython_debug/
 *.db
 *.sqlite
 *.sqlite3
-data/*.db
+data/*
 
 # IDE
 .vscode/

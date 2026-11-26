@@ -1025,6 +1025,81 @@ def create_admin_router(config: Config) -> Router:
             ),
         )
     
+    @router.message(Command("set_context_messages"), admin_filter)
+    async def cmd_set_context_messages(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """Set INLINE_CONTEXT_MESSAGES: messages around the quote used as /ask context."""
+        await _handle_int_setting(
+            message,
+            value_name="context_messages",
+            current_getter=openai_client.get_inline_context_messages,
+            persist=admin_service.set_inline_context_messages,
+            apply_live=openai_client.set_inline_context_messages,
+            usage_examples=(
+                "Сколько сообщений брать до и после цитаты "
+                "(без цитаты — последние N).\n"
+                "Примеры:\n"
+                "• `5` — коротко и дёшево\n"
+                "• `10` — стандартно\n"
+                "• `30` — больше контекста, больше токенов на входе"
+            ),
+        )
+
+    @router.message(Command("set_reasoning"), admin_filter)
+    async def cmd_set_reasoning(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """
+        Set reasoning.effort for the main model.
+
+        `default` means the parameter is not sent to the API at all.
+        """
+        try:
+            parts = (message.text or "").split()
+            if len(parts) < 2:
+                current = openai_client.get_reasoning_effort()
+                shown = current if current else "default (не передаётся)"
+                await message.answer(
+                    f"Текущий reasoning effort: `{shown}`\n\n"
+                    "Использование: /set\\_reasoning <значение>\n\n"
+                    "Допустимые значения:\n"
+                    "• `default` — параметр не передаётся вообще\n"
+                    "• `none` — отключить рассуждения\n"
+                    "• `minimal`, `low`, `medium`, `high`, `xhigh`, `max` — уровень рассуждений\n\n"
+                    "Набор уровней зависит от модели. Если модель не поддерживает "
+                    "значение, API вернёт ошибку: тогда верни `default`.",
+                    parse_mode=ParseMode.MARKDOWN,
+                )
+                return
+            try:
+                openai_client.set_reasoning_effort(parts[1])
+            except ValueError as ve:
+                await message.answer(f"❌ {ve}")
+                return
+            effective = openai_client.get_reasoning_effort()
+            await admin_service.set_reasoning_effort(effective)
+            shown = effective if effective else "default (не передаётся)"
+            await message.answer(
+                f"✅ reasoning effort: `{shown}`",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            logger.info(
+                "reasoning_effort updated",
+                extra={"admin_id": message.from_user.id, "value": effective},
+            )
+        except Exception as e:
+            logger.error(
+                f"Error setting reasoning_effort: {e}",
+                extra={"admin_id": message.from_user.id if message.from_user else None},
+                exc_info=True,
+            )
+            await message.answer("❌ Ошибка при изменении reasoning effort.")
+
     @router.message(Command("set_inline_debounce"), admin_filter)
     async def cmd_set_inline_debounce(
         message: Message,

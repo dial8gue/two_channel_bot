@@ -403,6 +403,8 @@ class MessageFormatter:
             ('max_tokens', 'max\\_tokens (analyze): *{value}*', False),
             ('inline_max_tokens', 'inline\\_max\\_tokens (/ask): *{value}*', False),
             ('vision_max_tokens', 'vision\\_max\\_tokens: *{value}*', False),
+            ('inline_context_messages', 'inline\\_context\\_messages (/ask): *{value}*', False),
+            ('reasoning_effort', 'reasoning effort: `{value}`', False),
             ('inline_debounce_seconds', 'inline\\_debounce (/ask): *{value} сек*', False),
             ('guest_debounce_seconds', 'guest\\_debounce (/guest): *{value} сек*', False),
             ('web_search_engine', 'web\\_search engine: `{value}`', False),

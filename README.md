@@ -166,6 +166,7 @@ python -m bot.main
 | `OPENAI_MODEL` | Модель для анализа и ответов | `gpt-4o-mini` |
 | `CLASSIFIER_MODEL` | Модель для классификации вопросов (CHAT/GENERAL) | `deepseek/deepseek-v3.2` |
 | `MAX_TOKENS` | Максимальное количество токенов для анализа | `4000` |
+| `REASONING_EFFORT` | Уровень рассуждений основной модели (OpenRouter `reasoning.effort`): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Пусто или `default` — параметр не передаётся вообще | пусто |
 
 ### База данных
 
@@ -189,6 +190,7 @@ python -m bot.main
 | `DEBOUNCE_INTERVAL_SECONDS` | Минимальный интервал между анализами для пользователей (секунды) | `21600` (6 часов) |
 | `INLINE_DEBOUNCE_SECONDS` | Минимальный интервал между вопросами `/ask` для пользователей (секунды) | `3600` (1 час) |
 | `INLINE_MAX_TOKENS` | Максимальное количество токенов для ответов на вопросы | `500` |
+| `INLINE_CONTEXT_MESSAGES` | Контекст для ответов на вопросы: сколько сообщений брать до и после цитируемого (без цитаты - последние N) | `10` |
 
 ### Сбор сообщений
 
@@ -260,6 +262,8 @@ python -m bot.main
 | `/set_storage <hours>` | Личный чат | Установить период хранения сообщений | `/set_storage 168` |
 | `/set_analysis <hours>` | Личный чат | Установить период анализа по умолчанию | `/set_analysis 24` |
 | `/set_model <model>` | Личный чат | Установить модель OpenAI | `/set_model gpt-4o` |
+| `/set_reasoning <value>` | Личный чат | Уровень рассуждений модели (`none`/`low`/`high`/..., `default` - не передавать параметр) | `/set_reasoning none` |
+| `/set_context_messages <N>` | Личный чат | Сколько сообщений брать вокруг цитаты как контекст для ответов | `/set_context_messages 15` |
 | `/start_collection` | Личный чат | Возобновить сбор сообщений | `/start_collection` |
 | `/stop_collection` | Личный чат | Остановить сбор сообщений | `/stop_collection` |
 | `/toggle_vision` | Личный чат | Включить/выключить распознавание изображений | `/toggle_vision` |

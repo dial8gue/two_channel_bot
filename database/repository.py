@@ -246,6 +246,84 @@ class MessageRepository:
             )
             raise
     
+    async def get_context_messages(
+        self,
+        chat_id: int,
+        around: Optional[datetime],
+        count: int,
+    ) -> List[MessageModel]:
+        """
+        Get messages used as context for answering a question.
+
+        With ``around`` set: the last message at or before that moment (the quoted
+        one) plus ``count`` messages before it and ``count`` messages after it.
+        Without ``around``: the last ``count`` messages of the chat.
+        Selection is by position, not by time window, so quotes of any age work.
+
+        Args:
+            chat_id: Chat to read from
+            around: Timestamp of the quoted message, or None
+            count: Number of messages before and after (or last N when no quote)
+
+        Returns:
+            Messages sorted by timestamp ascending
+        """
+        columns = (
+            "id, message_id, chat_id, user_id, username, text, "
+            "timestamp, reactions, reply_to_message_id"
+        )
+        conn = await self.db_connection.get_connection()
+        try:
+            if around is None:
+                cursor = await conn.execute(
+                    f"SELECT {columns} FROM messages WHERE chat_id = ? "
+                    "ORDER BY timestamp DESC, id DESC LIMIT ?",
+                    (chat_id, count),
+                )
+                rows = list(await cursor.fetchall())
+            else:
+                # Stored timestamps are naive local time; convert aware values.
+                if around.tzinfo is not None:
+                    around = around.astimezone().replace(tzinfo=None)
+                around_str = around.strftime("%Y-%m-%d %H:%M:%S")
+                cursor = await conn.execute(
+                    f"SELECT {columns} FROM messages WHERE chat_id = ? AND timestamp <= ? "
+                    "ORDER BY timestamp DESC, id DESC LIMIT ?",
+                    (chat_id, around_str, count + 1),
+                )
+                rows = list(await cursor.fetchall())
+                cursor = await conn.execute(
+                    f"SELECT {columns} FROM messages WHERE chat_id = ? AND timestamp > ? "
+                    "ORDER BY timestamp ASC, id ASC LIMIT ?",
+                    (chat_id, around_str, count),
+                )
+                rows.extend(await cursor.fetchall())
+
+            messages = [
+                MessageModel(
+                    id=row["id"],
+                    message_id=row["message_id"],
+                    chat_id=row["chat_id"],
+                    user_id=row["user_id"],
+                    username=row["username"],
+                    text=row["text"],
+                    timestamp=datetime.fromisoformat(row["timestamp"]),
+                    reactions=MessageModel.reactions_from_json(row["reactions"]),
+                    reply_to_message_id=row["reply_to_message_id"],
+                )
+                for row in rows
+            ]
+            messages.sort(key=lambda m: (m.timestamp, m.id or 0))
+            logger.debug(f"Retrieved {len(messages)} context messages")
+            return messages
+        except Exception as e:
+            logger.error(
+                f"Failed to get context messages: {e}",
+                extra={"chat_id": chat_id, "count": count},
+                exc_info=True,
+            )
+            raise
+
     async def get_by_user_and_period(self, user_id: int, start_time: datetime, chat_id: Optional[int] = None) -> List[MessageModel]:
         """
         Get messages from a specific user within a time period.

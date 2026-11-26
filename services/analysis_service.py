@@ -319,11 +319,12 @@ class AnalysisService:
                     extra={"user_id": user_id, "operation_key": operation_key}
                 )
             
-            # Get message context (last 6 hours)
-            start_time = datetime.now() - timedelta(hours=6)
-            messages = await self.message_repository.get_by_period(
-                start_time=start_time,
-                chat_id=chat_id
+            # Get message context: N messages around the quote (or the last N)
+            context_count = self.openai_client.get_inline_context_messages()
+            messages = await self.message_repository.get_context_messages(
+                chat_id=chat_id,
+                around=reply_timestamp,
+                count=context_count
             )
             
             # Generate answer via OpenAI

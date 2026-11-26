@@ -63,6 +63,8 @@ async def set_commands():
             BotCommand(command="set_max_tokens", description="Лимит токенов для анализа"),
             BotCommand(command="set_inline_max_tokens", description="Лимит токенов для /ask"),
             BotCommand(command="set_vision_max_tokens", description="Лимит токенов для vision"),
+            BotCommand(command="set_context_messages", description="Сообщений контекста вокруг цитаты"),
+            BotCommand(command="set_reasoning", description="Reasoning effort модели (или default)"),
             BotCommand(command="set_inline_debounce", description="Антиспам /ask, сек"),
             BotCommand(command="set_guest_debounce", description="Антиспам Guest Mode, сек"),
             BotCommand(command="start_collection", description="Запустить сбор сообщений"),
