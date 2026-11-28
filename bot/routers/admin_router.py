@@ -919,7 +919,7 @@ def create_admin_router(config: Config) -> Router:
                 current = current_getter()
                 safe_name = value_name.replace("_", "\\_")
                 await message.answer(
-                    f"Текущее значение `{safe_name}`: *{current}*\n\n"
+                    f"Текущее значение `{value_name}`: *{current}*\n\n"
                     f"Использование: /set\\_{safe_name} <число>\n\n"
                     f"{usage_examples}",
                     parse_mode=ParseMode.MARKDOWN,
@@ -946,7 +946,7 @@ def create_admin_router(config: Config) -> Router:
             
             safe_name = value_name.replace("_", "\\_")
             await message.answer(
-                f"✅ `{safe_name}` обновлён: *{value}*",
+                f"✅ `{value_name}` обновлён: *{value}*",
                 parse_mode=ParseMode.MARKDOWN,
             )
             
@@ -1118,7 +1118,7 @@ def create_admin_router(config: Config) -> Router:
             safe_name = value_name.replace("_", "\\_")
             if len(parts) < 2:
                 await message.answer(
-                    f"Текущее значение `{safe_name}`: *{current_getter()}*\n\n"
+                    f"Текущее значение `{value_name}`: *{current_getter()}*\n\n"
                     f"Использование: /set\\_{safe_name} <число от 0 до 2>\n\n"
                     f"{usage_examples}",
                     parse_mode=ParseMode.MARKDOWN,
@@ -1139,7 +1139,7 @@ def create_admin_router(config: Config) -> Router:
             apply_live(value)
 
             await message.answer(
-                f"✅ `{safe_name}` обновлён: *{value}*",
+                f"✅ `{value_name}` обновлён: *{value}*",
                 parse_mode=ParseMode.MARKDOWN,
             )
             logger.info(
@@ -1605,7 +1605,7 @@ def create_admin_router(config: Config) -> Router:
                 current = override if override is not None else config.guest_debounce_seconds
                 source = "из БД" if override is not None else "из env"
                 await message.answer(
-                    f"Текущее значение `guest\\_debounce\\_seconds`: *{current}* "
+                    f"Текущее значение `guest_debounce_seconds`: *{current}* "
                     f"\\({source}\\)\n\n"
                     "Использование: /set\\_guest\\_debounce <число>\n\n"
                     "Таймаут между гостевыми ответами одному пользователю.\n\n"
@@ -1634,7 +1634,7 @@ def create_admin_router(config: Config) -> Router:
                 return
             
             await message.answer(
-                f"✅ `guest\\_debounce\\_seconds` обновлён: *{value}* сек",
+                f"✅ `guest_debounce_seconds` обновлён: *{value}* сек",
                 parse_mode=ParseMode.MARKDOWN,
             )
             
