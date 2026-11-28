@@ -112,7 +112,7 @@ def build_question_user_prompt(
     prompt_parts = []
     
     if asking_user:
-        prompt_parts.append(f"СПРАШИВАЕТ: @{asking_user}")
+        prompt_parts.append(f"СПРАШИВАЕТ: {asking_user}")
     
     prompt_parts.append(f"ВОПРОС: {question}")
     

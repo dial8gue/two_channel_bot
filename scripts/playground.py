@@ -311,7 +311,7 @@ def format_message_line(index: int, msg: MessageModel) -> str:
     if msg.reactions:
         reactions = "  [" + ", ".join(f"{e}:{c}" for e, c in msg.reactions.items()) + "]"
     ts = msg.timestamp.strftime("%m-%d %H:%M")
-    return f"{index:>3}. {ts} @{msg.username}: {short(msg.text)}{reactions}"
+    return f"{index:>3}. {ts} {msg.username}: {short(msg.text)}{reactions}"
 
 
 def print_messages_page(messages: list[MessageModel], page: int) -> list[MessageModel]:
@@ -496,7 +496,7 @@ async def scenario_question(
         target = pick_message(all_messages)
         if target is None:
             return
-        reply_context = f"@{target.username}: {target.text}"
+        reply_context = f"{target.username}: {target.text}"
         reply_ts = target.timestamp
         print(f"\nReply на: {reply_context[:200]}")
 

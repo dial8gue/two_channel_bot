@@ -13,6 +13,7 @@ from services.analysis_service import AnalysisService
 from openai_client.client import OpenAIClient, OpenAIClientError
 from utils.message_formatter import MessageFormatter
 from utils.telegram_sender import safe_reply, typing_loop
+from utils.user_display import get_user_display_name
 from config.settings import Config
 
 
@@ -135,7 +136,7 @@ async def _handle_question(
     from datetime import datetime, timezone
     
     # Get username of the person asking
-    asking_user = message.from_user.username or message.from_user.first_name or None
+    asking_user = get_user_display_name(message.from_user, default="") or None
     
     # Get context from quoted message (if any)
     reply_context = None
@@ -143,10 +144,10 @@ async def _handle_question(
     
     if message.reply_to_message:
         reply_msg = message.reply_to_message
-        reply_username = reply_msg.from_user.username or reply_msg.from_user.first_name or "Unknown"
+        reply_username = get_user_display_name(reply_msg.from_user)
         reply_text = reply_msg.text or reply_msg.caption or ""
         if reply_text:
-            reply_context = f"@{reply_username}: {reply_text}"
+            reply_context = f"{reply_username}: {reply_text}"
             # Get timestamp of quoted message
             if reply_msg.date:
                 reply_timestamp = reply_msg.date.replace(tzinfo=timezone.utc)

@@ -36,6 +36,7 @@ from openai_client.client import OpenAIClient, OpenAIClientError
 from services.admin_service import AdminService
 from utils.debounce_manager import DebounceManager
 from utils.message_formatter import MessageFormatter
+from utils.user_display import get_user_display_name
 
 
 logger = logging.getLogger(__name__)
@@ -304,13 +305,11 @@ def create_guest_router(config: Config) -> Router:
                 if reply_text:
                     reply_author = ""
                     if reply.from_user:
-                        reply_author = (
-                            reply.from_user.username
-                            or reply.from_user.first_name
-                            or ""
+                        reply_author = get_user_display_name(
+                            reply.from_user, default=""
                         )
                     reply_context = (
-                        f"@{reply_author}: {reply_text}"
+                        f"{reply_author}: {reply_text}"
                         if reply_author
                         else reply_text
                     )

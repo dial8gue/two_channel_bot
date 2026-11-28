@@ -89,8 +89,8 @@ class TestOpenAIClient:
         
         # Assert
         # Moscow is UTC+3, so 10:00 UTC = 13:00 MSK, 14:30 UTC = 17:30 MSK
-        assert "[2024-01-15 13:00:00] @user1: First message" in prompt
-        assert "[2024-01-15 17:30:00] @user2: Second message" in prompt
+        assert "[2024-01-15 13:00:00] user1: First message" in prompt
+        assert "[2024-01-15 17:30:00] user2: Second message" in prompt
         assert "Реакции: 👍: 5, ❤️: 3" in prompt
     
     def test_build_prompt_uses_utc_when_timezone_is_none(
@@ -104,8 +104,8 @@ class TestOpenAIClient:
         
         # Assert
         # Should remain in UTC
-        assert "[2024-01-15 10:00:00] @user1: First message" in prompt
-        assert "[2024-01-15 14:30:00] @user2: Second message" in prompt
+        assert "[2024-01-15 10:00:00] user1: First message" in prompt
+        assert "[2024-01-15 14:30:00] user2: Second message" in prompt
         assert "Реакции: 👍: 5, ❤️: 3" in prompt
     
     def test_build_prompt_sorts_messages_by_timestamp(

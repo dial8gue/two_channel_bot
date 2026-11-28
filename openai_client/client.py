@@ -745,7 +745,7 @@ class OpenAIClient:
                 reactions_str = f" [Реакции: {', '.join(reactions_list)}]"
             
             message_lines.append(
-                f"[{timestamp_str}] @{msg.username}: {msg.text}{reactions_str}"
+                f"[{timestamp_str}] {msg.username}: {msg.text}{reactions_str}"
             )
         
         return "\n".join(message_lines)
@@ -950,7 +950,7 @@ class OpenAIClient:
         message_lines = []
         for msg in recent_messages:
             timestamp_str = format_datetime(msg.timestamp, self.timezone)
-            message_lines.append(f"[{timestamp_str}] @{msg.username}: {msg.text}")
+            message_lines.append(f"[{timestamp_str}] {msg.username}: {msg.text}")
         
         return "\n".join(message_lines) if message_lines else "Нет сообщений в контексте"
     

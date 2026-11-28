@@ -11,6 +11,7 @@ from aiogram.dispatcher.event.bases import SkipHandler
 
 from services.message_service import MessageService
 from services.admin_service import AdminService
+from utils.user_display import get_user_display_name
 
 
 logger = logging.getLogger(__name__)
@@ -160,7 +161,7 @@ async def handle_group_message(message: Message, message_service: MessageService
         
         # Extract user information
         user_id = message.from_user.id if message.from_user else 0
-        username = message.from_user.username or message.from_user.first_name or "Unknown"
+        username = get_user_display_name(message.from_user)
         
         # Extract reply information
         reply_to_message_id = None
@@ -240,7 +241,7 @@ async def handle_edited_message(message: Message, message_service: MessageServic
             return
         
         user_id = message.from_user.id if message.from_user else 0
-        username = message.from_user.username or message.from_user.first_name or "Unknown"
+        username = get_user_display_name(message.from_user)
         
         reply_to_message_id = None
         if message.reply_to_message:
