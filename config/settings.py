@@ -81,7 +81,7 @@ class Config:
     inline_context_messages: int = 10
     # Sampling temperatures: analysis (/analyze) and inline answers (/ask)
     temperature: float = 0.7
-    inline_temperature: float = 0.8
+    inline_temperature: float = 0.7
     
     @classmethod
     def from_env(cls) -> "Config":
@@ -151,7 +151,7 @@ class Config:
             )
         inline_context_messages = cls._get_int_env("INLINE_CONTEXT_MESSAGES", default=10)
         temperature = cls._get_temperature_env("TEMPERATURE", default=0.7)
-        inline_temperature = cls._get_temperature_env("INLINE_TEMPERATURE", default=0.8)
+        inline_temperature = cls._get_temperature_env("INLINE_TEMPERATURE", default=0.7)
         # Validate positive values
         cls._validate_positive("MAX_TOKENS", max_tokens)
         cls._validate_positive("INLINE_CONTEXT_MESSAGES", inline_context_messages)

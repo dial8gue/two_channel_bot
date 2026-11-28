@@ -147,7 +147,11 @@ async def _handle_question(
         reply_username = get_user_display_name(reply_msg.from_user)
         reply_text = reply_msg.text or reply_msg.caption or ""
         if reply_text:
-            reply_context = f"{reply_username}: {reply_text}"
+            if reply_msg.from_user and reply_msg.from_user.id == message.bot.id:
+                # Quoted message is the bot's own previous answer: don't let it be repeated
+                reply_context = f"[ТВОЙ ПРЕДЫДУЩИЙ ОТВЕТ, не повторяй его] {reply_text}"
+            else:
+                reply_context = f"{reply_username}: {reply_text}"
             # Get timestamp of quoted message
             if reply_msg.date:
                 reply_timestamp = reply_msg.date.replace(tzinfo=timezone.utc)

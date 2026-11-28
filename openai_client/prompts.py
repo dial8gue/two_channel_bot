@@ -98,7 +98,11 @@ def build_question_with_context_system_prompt(persona: str | None = None) -> str
 2. Используй предоставленный контекст чата для ответа
 3. Если вопрос связан с цитируемым сообщением - учитывай его в первую очередь
    НЕ экранируй подчёркивания — это будет сделано автоматически.
-4. Отвечай в стиле собеседника — если он матерится, отвечай тем же"""
+4. Отвечай в стиле собеседника — если он матерится, отвечай тем же
+5. Главное — ТЕКУЩИЙ вопрос. Контекст чата используй только если вопрос явно
+   на него ссылается. Не возвращайся к темам из контекста, о которых не спрашивали
+6. Не повторяй формулировки и мысли из своих предыдущих ответов. Если цитируется
+   твой прошлый ответ — не пересказывай его, а ответь на новый вопрос по существу"""
 
 
 def build_simple_question_system_prompt(persona: str | None = None) -> str:
@@ -138,10 +142,11 @@ def build_question_user_prompt(
     """Build user prompt for answering a question."""
     prompt_parts = []
     
-    if asking_user:
-        prompt_parts.append(f"СПРАШИВАЕТ: {asking_user}")
-    
-    prompt_parts.append(f"ВОПРОС: {question}")
+    # Chat context goes first so the question is the last (most weighty) part
+    prompt_parts.append(
+        "КОНТЕКСТ ЧАТА (сообщения вокруг цитаты, только как фон, "
+        f"не обязан быть связан с вопросом):\n{messages_text}"
+    )
     
     if image_description:
         prompt_parts.append(f"\nПРИКРЕПЛЁННОЕ ИЗОБРАЖЕНИЕ (описание):\n{image_description}")
@@ -149,8 +154,15 @@ def build_question_user_prompt(
     if reply_context:
         prompt_parts.append(f"\nЦИТИРУЕМОЕ СООБЩЕНИЕ:\n{reply_context}")
     
-    prompt_parts.append(f"\nКОНТЕКСТ ЧАТА (сообщения вокруг цитаты):\n{messages_text}")
-    prompt_parts.append("\nОтветь на вопрос кратко (максимум 5 предложений), учитывая контекст чата и описание изображения, если оно есть.")
+    if asking_user:
+        prompt_parts.append(f"\nСПРАШИВАЕТ: {asking_user}")
+    
+    prompt_parts.append(f"ТЕКУЩИЙ ВОПРОС: {question}")
+    prompt_parts.append(
+        "\nОтветь именно на текущий вопрос кратко (максимум 5 предложений). "
+        "Используй контекст чата и описание изображения, только если они нужны для ответа. "
+        "Не уходи в темы из контекста, о которых не спрашивали."
+    )
     
     return "\n".join(prompt_parts)
 
