@@ -79,6 +79,9 @@ class Config:
     reasoning_effort: Optional[str] = None
     # Chat messages before/after the quote (or last N) used as context for answers
     inline_context_messages: int = 10
+    # Sampling temperatures: analysis (/analyze) and inline answers (/ask)
+    temperature: float = 0.7
+    inline_temperature: float = 0.8
     
     @classmethod
     def from_env(cls) -> "Config":
@@ -147,6 +150,8 @@ class Config:
                 f"{sorted(valid_reasoning_efforts)}, got: {reasoning_effort}"
             )
         inline_context_messages = cls._get_int_env("INLINE_CONTEXT_MESSAGES", default=10)
+        temperature = cls._get_temperature_env("TEMPERATURE", default=0.7)
+        inline_temperature = cls._get_temperature_env("INLINE_TEMPERATURE", default=0.8)
         # Validate positive values
         cls._validate_positive("MAX_TOKENS", max_tokens)
         cls._validate_positive("INLINE_CONTEXT_MESSAGES", inline_context_messages)
@@ -222,7 +227,28 @@ class Config:
             web_search_context_size=web_search_context_size,
             reasoning_effort=reasoning_effort,
             inline_context_messages=inline_context_messages,
+            temperature=temperature,
+            inline_temperature=inline_temperature,
         )
+    
+    @staticmethod
+    def _get_temperature_env(key: str, default: float) -> float:
+        """
+        Get sampling temperature from environment (float in range 0.0 - 2.0).
+        
+        Raises:
+            ValueError: If the value is not a number or is out of range
+        """
+        raw = os.getenv(key)
+        if raw is None or not raw.strip():
+            return default
+        try:
+            value = float(raw.strip().replace(",", "."))
+        except ValueError:
+            raise ValueError(f"{key} must be a number, got: {raw}")
+        if not 0.0 <= value <= 2.0:
+            raise ValueError(f"{key} must be between 0.0 and 2.0, got: {value}")
+        return value
     
     @staticmethod
     def _get_required_env(key: str) -> str:

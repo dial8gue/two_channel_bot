@@ -1100,6 +1100,184 @@ def create_admin_router(config: Config) -> Router:
             )
             await message.answer("❌ Ошибка при изменении reasoning effort.")
 
+    async def _handle_float_setting(
+        message: Message,
+        value_name: str,
+        current_getter,
+        persist,
+        apply_live,
+        usage_examples: str,
+    ) -> None:
+        """
+        Generic handler for temperature-like settings (float in range 0.0 - 2.0).
+
+        Args mirror _handle_int_setting; ``persist`` and ``apply_live`` take a float.
+        """
+        try:
+            parts = (message.text or "").split()
+            safe_name = value_name.replace("_", "\\_")
+            if len(parts) < 2:
+                await message.answer(
+                    f"Текущее значение `{safe_name}`: *{current_getter()}*\n\n"
+                    f"Использование: /set\\_{safe_name} <число от 0 до 2>\n\n"
+                    f"{usage_examples}",
+                    parse_mode=ParseMode.MARKDOWN,
+                )
+                return
+
+            try:
+                value = float(parts[1].replace(",", "."))
+            except ValueError:
+                await message.answer("❌ Значение должно быть числом, например 0.9.")
+                return
+
+            if not 0.0 <= value <= 2.0:
+                await message.answer("❌ Значение должно быть в диапазоне от 0 до 2.")
+                return
+
+            await persist(value)
+            apply_live(value)
+
+            await message.answer(
+                f"✅ `{safe_name}` обновлён: *{value}*",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            logger.info(
+                f"{value_name} updated",
+                extra={"admin_id": message.from_user.id, value_name: value},
+            )
+        except Exception as e:
+            logger.error(
+                f"Error setting {value_name}: {e}",
+                extra={"admin_id": message.from_user.id if message.from_user else None},
+                exc_info=True,
+            )
+            await message.answer(f"❌ Ошибка при изменении {value_name}.")
+
+    _TEMPERATURE_EXAMPLES = (
+        "Примеры:\n"
+        "• `0.3` — сдержанно и предсказуемо\n"
+        "• `0.8` — стандартно\n"
+        "• `1.1` — смелее и разнообразнее\n"
+        "• `1.4` и выше — риск бреда"
+    )
+
+    @router.message(Command("set_temperature"), admin_filter)
+    async def cmd_set_temperature(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """Set TEMPERATURE for analysis requests."""
+        await _handle_float_setting(
+            message,
+            value_name="temperature",
+            current_getter=openai_client.get_temperature,
+            persist=admin_service.set_temperature,
+            apply_live=openai_client.set_temperature,
+            usage_examples=_TEMPERATURE_EXAMPLES,
+        )
+
+    @router.message(Command("set_inline_temperature"), admin_filter)
+    async def cmd_set_inline_temperature(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """Set INLINE_TEMPERATURE for /ask answers."""
+        await _handle_float_setting(
+            message,
+            value_name="inline_temperature",
+            current_getter=openai_client.get_inline_temperature,
+            persist=admin_service.set_inline_temperature,
+            apply_live=openai_client.set_inline_temperature,
+            usage_examples=_TEMPERATURE_EXAMPLES,
+        )
+
+    @router.message(Command("persona"), admin_filter)
+    async def cmd_persona(message: Message, openai_client: OpenAIClient):
+        """Show the current bot persona."""
+        status = "стандартная" if openai_client.is_default_persona() else "пользовательская"
+        # Plain text on purpose: persona may contain any Markdown-breaking symbols
+        await message.answer(
+            f"Текущая персона ({status}):\n\n{openai_client.get_persona()}\n\n"
+            "Изменить: /set_persona <текст>\n"
+            "Сбросить: /reset_persona",
+            parse_mode=None,
+        )
+
+    @router.message(Command("set_persona"), admin_filter)
+    async def cmd_set_persona(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """
+        Set bot persona (role and style). Applied immediately and stored in the DB.
+
+        Usage: /set_persona <text> (text may span multiple lines)
+        """
+        try:
+            parts = (message.text or "").split(maxsplit=1)
+            if len(parts) < 2 or not parts[1].strip():
+                await message.answer(
+                    "Использование: /set_persona <текст персоны>\n\n"
+                    "Опиши роль и характер бота: кто он, как шутит, насколько дерзок, "
+                    "что запрещено. Текст может быть многострочным, до "
+                    f"{OpenAIClient.MAX_PERSONA_LENGTH} символов. Правила формата и "
+                    "длины ответов остаются прежними.\n\n"
+                    "Посмотреть текущую: /persona\n"
+                    "Сбросить на стандартную: /reset_persona",
+                    parse_mode=None,
+                )
+                return
+
+            persona = parts[1].strip()
+            try:
+                # Validate (length) before writing anything to the DB
+                OpenAIClient._normalize_persona(persona)
+            except ValueError as ve:
+                await message.answer(f"❌ {ve}", parse_mode=None)
+                return
+
+            await admin_service.set_persona(persona)
+            openai_client.set_persona(persona)
+
+            await message.answer(
+                f"✅ Персона обновлена ({len(persona)} симв.) и сохранена в базе.",
+                parse_mode=None,
+            )
+            logger.info(
+                "persona updated",
+                extra={"admin_id": message.from_user.id, "length": len(persona)},
+            )
+        except Exception as e:
+            logger.error(
+                f"Error setting persona: {e}",
+                extra={"admin_id": message.from_user.id if message.from_user else None},
+                exc_info=True,
+            )
+            await message.answer("❌ Ошибка при изменении персоны.")
+
+    @router.message(Command("reset_persona"), admin_filter)
+    async def cmd_reset_persona(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """Reset persona to the default one."""
+        try:
+            await admin_service.reset_persona()
+            openai_client.set_persona(None)
+            await message.answer("✅ Персона сброшена на стандартную.")
+            logger.info("persona reset", extra={"admin_id": message.from_user.id})
+        except Exception as e:
+            logger.error(
+                f"Error resetting persona: {e}",
+                extra={"admin_id": message.from_user.id if message.from_user else None},
+                exc_info=True,
+            )
+            await message.answer("❌ Ошибка при сбросе персоны.")
     @router.message(Command("set_inline_debounce"), admin_filter)
     async def cmd_set_inline_debounce(
         message: Message,

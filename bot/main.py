@@ -173,6 +173,28 @@ async def main() -> None:
                 except (ValueError, TypeError) as e:
                     logger.warning(f"Invalid saved {label}='{saved}' in database: {e}")
         
+        # Saved temperatures (float, 0.0 - 2.0)
+        for cfg_key, setter, label in [
+            ("temperature", openai_client.set_temperature, "temperature"),
+            ("inline_temperature", openai_client.set_inline_temperature, "inline_temperature"),
+        ]:
+            saved = await config_repository.get(cfg_key)
+            if saved:
+                try:
+                    setter(float(saved))
+                    logger.info(f"Loaded saved {label} from database: {saved}")
+                except (ValueError, TypeError) as e:
+                    logger.warning(f"Invalid saved {label}='{saved}' in database: {e}")
+        
+        # Saved persona (custom role and style for system prompts)
+        saved_persona = await config_repository.get("persona")
+        if saved_persona:
+            try:
+                openai_client.set_persona(saved_persona)
+                logger.info("Loaded saved persona from database")
+            except ValueError as e:
+                logger.warning(f"Invalid saved persona in database: {e}")
+        
         # Saved reasoning effort (value "default" means "do not send the parameter")
         saved_reasoning = await config_repository.get("reasoning_effort")
         if saved_reasoning is not None:

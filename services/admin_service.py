@@ -29,6 +29,9 @@ class AdminService:
     CONFIG_VISION_MAX_TOKENS = "vision_max_tokens"
     CONFIG_INLINE_CONTEXT_MESSAGES = "inline_context_messages"
     CONFIG_REASONING_EFFORT = "reasoning_effort"
+    CONFIG_TEMPERATURE = "temperature"
+    CONFIG_INLINE_TEMPERATURE = "inline_temperature"
+    CONFIG_PERSONA = "persona"
     CONFIG_INLINE_DEBOUNCE_SECONDS = "inline_debounce_seconds"
     CONFIG_GUEST_MODE_ENABLED = "guest_mode_enabled"
     CONFIG_GUEST_DEBOUNCE_SECONDS = "guest_debounce_seconds"
@@ -541,6 +544,80 @@ class AdminService:
             logger.error(f"Failed to get reasoning effort: {e}", exc_info=True)
             return None
 
+    async def _set_temperature(self, key: str, value: float, label: str) -> None:
+        """Helper: validate temperature is within 0.0 - 2.0 and persist to config."""
+        try:
+            value = float(value)
+            if not 0.0 <= value <= 2.0:
+                raise ValueError(f"{label} must be between 0.0 and 2.0")
+            await self.config_repository.set(key=key, value=str(value))
+            logger.info(f"{label} updated", extra={key: value})
+        except ValueError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to set {label}: {e}", extra={"value": value}, exc_info=True)
+            raise
+
+    async def _get_optional_float(self, key: str) -> Optional[float]:
+        """Helper: read float value from config, None if unset or invalid."""
+        try:
+            value = await self.config_repository.get(key)
+            if value is None:
+                return None
+            return float(value)
+        except (TypeError, ValueError):
+            logger.warning(f"Invalid float stored for config key '{key}'")
+            return None
+        except Exception as e:
+            logger.error(f"Failed to get config '{key}': {e}", exc_info=True)
+            return None
+
+    async def set_temperature(self, value: float) -> None:
+        """Set TEMPERATURE for analysis requests."""
+        await self._set_temperature(self.CONFIG_TEMPERATURE, value, "temperature")
+
+    async def get_temperature(self) -> Optional[float]:
+        """Return persisted TEMPERATURE override, or None if not set."""
+        return await self._get_optional_float(self.CONFIG_TEMPERATURE)
+
+    async def set_inline_temperature(self, value: float) -> None:
+        """Set INLINE_TEMPERATURE for /ask answers."""
+        await self._set_temperature(self.CONFIG_INLINE_TEMPERATURE, value, "inline_temperature")
+
+    async def get_inline_temperature(self) -> Optional[float]:
+        """Return persisted INLINE_TEMPERATURE override, or None if not set."""
+        return await self._get_optional_float(self.CONFIG_INLINE_TEMPERATURE)
+
+    async def set_persona(self, text: str) -> None:
+        """Persist the bot persona text (role and style used in system prompts)."""
+        try:
+            if not text or not text.strip():
+                raise ValueError("persona must not be empty")
+            await self.config_repository.set(key=self.CONFIG_PERSONA, value=text.strip())
+            logger.info("Persona updated", extra={"length": len(text.strip())})
+        except ValueError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to set persona: {e}", exc_info=True)
+            raise
+
+    async def get_persona(self) -> Optional[str]:
+        """Return persisted persona text, or None if the default is used."""
+        try:
+            value = await self.config_repository.get(self.CONFIG_PERSONA)
+            return value if value and value.strip() else None
+        except Exception as e:
+            logger.error(f"Failed to get persona: {e}", exc_info=True)
+            return None
+
+    async def reset_persona(self) -> None:
+        """Remove the persisted persona so the default one is used."""
+        try:
+            await self.config_repository.delete(self.CONFIG_PERSONA)
+            logger.info("Persona reset to default")
+        except Exception as e:
+            logger.error(f"Failed to reset persona: {e}", exc_info=True)
+            raise
     async def set_inline_debounce_seconds(self, value: int) -> None:
         """Set INLINE_DEBOUNCE_SECONDS for /ask anti-spam."""
         await self._set_positive_int(
@@ -884,6 +961,11 @@ class AdminService:
             stats['inline_context_messages'] = inline_context_messages if inline_context_messages is not None else "Default (from env)"
             reasoning_effort = await self.get_reasoning_effort()
             stats['reasoning_effort'] = reasoning_effort if reasoning_effort else "Default (from env)"
+            temperature = await self.get_temperature()
+            stats['temperature'] = temperature if temperature is not None else "Default (from env)"
+            inline_temperature = await self.get_inline_temperature()
+            stats['inline_temperature'] = inline_temperature if inline_temperature is not None else "Default (from env)"
+            stats['persona'] = "Custom" if await self.get_persona() else "Default"
             inline_debounce = await self.get_inline_debounce_seconds()
             stats['inline_debounce_seconds'] = inline_debounce if inline_debounce is not None else "Default (from env)"
             
