@@ -53,9 +53,10 @@ class MessageFormatter:
         
         def _escape_match(match: re.Match) -> str:
             username = match.group(0)
-            # First undo any existing escaping to avoid double-escaping
-            username = username.replace('\\_', '_')
-            # Then escape all underscores
+            # First strip ALL backslashes (LLM may emit \_ or \\_), otherwise
+            # a leftover "\" is rendered literally and "_" opens italic
+            username = username.replace('\\', '')
+            # Then escape all underscores once
             return username.replace('_', '\\_')
         
         # Match @username (may already contain \\_ escaping from LLM)
@@ -135,7 +136,7 @@ class MessageFormatter:
         html_text = html_text.replace('>', '&gt;')
         
         # Remove backslash escaping from usernames (LLM may have added \_)
-        html_text = re.sub(r'(@[A-Za-z0-9_\\]+)\b', lambda m: m.group(0).replace('\\_', '_'), html_text)
+        html_text = re.sub(r'(@[A-Za-z0-9_\\]+)\b', lambda m: m.group(0).replace('\\', ''), html_text)
         
         # Protect @username mentions by replacing with placeholders
         usernames = []
@@ -181,7 +182,7 @@ class MessageFormatter:
         usernames = []
         def _protect_username(match: re.Match) -> str:
             # Remove backslash escaping for plain text
-            clean = match.group(0).replace('\\_', '_')
+            clean = match.group(0).replace('\\', '')
             usernames.append(clean)
             return f'\x00USERNAME{len(usernames) - 1}\x00'
         plain_text = re.sub(r'@[A-Za-z0-9_\\]+\b', _protect_username, text)
