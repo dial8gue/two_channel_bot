@@ -19,6 +19,8 @@ from config.settings import Config
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_IMAGE_QUESTION = "Что на этом изображении?"
+
 # Global variable to store bot username
 _bot_username: str = ""
 
@@ -182,6 +184,15 @@ async def _handle_question(
         
         if openai_client.vision_enabled:
             image_description = await _extract_image_description(message, openai_client)
+        
+        # The default "what is in this image?" question makes no sense when we
+        # have no image description (sticker, GIF, vision off or failed): the
+        # model would invent or mention a picture it never saw.
+        if question == DEFAULT_IMAGE_QUESTION and not image_description:
+            question = (
+                "Пользователь прислал стикер, GIF или картинку, которую ты не видишь. "
+                "Коротко отреагируй в своём стиле, не выдумывая содержимое."
+            )
         
         # Call service with debounce protection
         answer = await analysis_service.answer_question_with_debounce(
@@ -355,7 +366,7 @@ def create_ask_router(config: Config) -> Router:
             
             # If no question text but there's a photo, sticker, or GIF, use default prompt
             if not question.strip() and (message.photo or message.sticker or message.animation):
-                question = "Что на этом изображении?"
+                question = DEFAULT_IMAGE_QUESTION
             
             if not question.strip():
                 await message.answer(
@@ -443,7 +454,7 @@ def create_ask_router(config: Config) -> Router:
             
             # If photo, sticker, or GIF without text, use default question
             if not question and (message.photo or message.sticker or message.animation):
-                question = "Что на этом изображении?"
+                question = DEFAULT_IMAGE_QUESTION
             
             if not question:
                 raise SkipHandler()
@@ -522,7 +533,7 @@ def create_ask_router(config: Config) -> Router:
                 raise SkipHandler()
             
             if not question and (message.photo or message.sticker or message.animation):
-                question = "Что на этом изображении?"
+                question = DEFAULT_IMAGE_QUESTION
             
             if not question:
                 await message.answer(
@@ -635,7 +646,7 @@ def create_ask_router(config: Config) -> Router:
             
             # If photo/sticker/GIF without text, use default prompt
             if not question and (message.photo or message.sticker or message.animation):
-                question = "Что на этом изображении?"
+                question = DEFAULT_IMAGE_QUESTION
             
             if not question:
                 return
