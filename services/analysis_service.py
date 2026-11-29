@@ -5,10 +5,10 @@ import logging
 import hashlib
 import json
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from database.models import MessageModel
-from database.repository import MessageRepository
+from database.repository import MessageRepository, UserGenderRepository
 from openai_client.client import OpenAIClient
 from utils.cache_manager import CacheManager
 from utils.debounce_manager import DebounceManager
@@ -33,7 +33,8 @@ class AnalysisService:
         debounce_interval_seconds: int,
         cache_ttl_minutes: int,
         analysis_period_hours: int,
-        inline_debounce_seconds: int = 3600
+        inline_debounce_seconds: int = 3600,
+        user_gender_repository: Optional[UserGenderRepository] = None
     ):
         """
         Initialize analysis service.
@@ -47,6 +48,7 @@ class AnalysisService:
             cache_ttl_minutes: Time to live for cached results
             analysis_period_hours: Default analysis period in hours
             inline_debounce_seconds: Minimum interval between inline questions for users
+            user_gender_repository: Optional repository with genders set by the admin
         """
         self.message_repository = message_repository
         self.openai_client = openai_client
@@ -56,6 +58,31 @@ class AnalysisService:
         self.cache_ttl_minutes = cache_ttl_minutes
         self.analysis_period_hours = analysis_period_hours
         self.inline_debounce_seconds = inline_debounce_seconds
+        self.user_gender_repository = user_gender_repository
+    
+    async def _load_genders(self, names_by_user_id: Dict[int, str]) -> Dict[str, str]:
+        """
+        Map participants' display names to genders set by the admin.
+        
+        Args:
+            names_by_user_id: {user_id: display_name} of participants
+            
+        Returns:
+            {display_name: "m" | "f"}; empty if nothing is known or on error
+        """
+        if not self.user_gender_repository or not names_by_user_id:
+            return {}
+        try:
+            by_id = await self.user_gender_repository.get_many(list(names_by_user_id))
+        except Exception as e:
+            # Gender is a hint for wording; never fail the request because of it
+            logger.warning(f"Failed to load user genders: {e}")
+            return {}
+        return {
+            names_by_user_id[uid]: gender
+            for uid, gender in by_id.items()
+            if names_by_user_id.get(uid)
+        }
     
     async def analyze_messages_with_debounce(
         self,
@@ -118,8 +145,11 @@ class AnalysisService:
                 logger.warning("No messages found for analysis period")
                 return "Нет сообщений для анализа за указанный период.", False
             
-            # Generate cache key and check cache (unless bypassing)
-            cache_key = self._generate_cache_key(messages)
+            genders = await self._load_genders({m.user_id: m.username for m in messages})
+            
+            # Generate cache key and check cache (unless bypassing).
+            # Genders are part of the key so that changing them invalidates the result.
+            cache_key = self._generate_cache_key(messages, genders)
             
             if not bypass_cache:
                 cached_result = await self.cache_manager.get(cache_key)
@@ -164,7 +194,10 @@ class AnalysisService:
             
             # Perform new analysis with OpenAI
             logger.info("Performing new analysis with OpenAI")
-            analysis_result = await self.openai_client.analyze_messages(messages)
+            if genders:
+                analysis_result = await self.openai_client.analyze_messages(messages, genders=genders)
+            else:
+                analysis_result = await self.openai_client.analyze_messages(messages)
             
             # Cache the result (unless bypassing)
             if not bypass_cache:
@@ -250,7 +283,9 @@ class AnalysisService:
         reply_timestamp: Optional[datetime] = None,
         bypass_debounce: bool = False,
         asking_user: Optional[str] = None,
-        image_description: Optional[str] = None
+        image_description: Optional[str] = None,
+        reply_user_id: Optional[int] = None,
+        reply_user_name: Optional[str] = None
     ) -> str:
         """
         Answer user question with spam protection (debounce).
@@ -264,6 +299,8 @@ class AnalysisService:
             bypass_debounce: Skip debounce check (for admin)
             asking_user: Optional username of the person asking
             image_description: Optional description of attached image
+            reply_user_id: Optional user ID of the quoted message author
+            reply_user_name: Optional display name of the quoted message author
             
         Returns:
             Answer to the question
@@ -327,9 +364,17 @@ class AnalysisService:
                 count=context_count
             )
             
+            # Genders of everyone the model sees: context authors, asker, quoted author
+            names_by_user_id = {m.user_id: m.username for m in messages}
+            if reply_user_id and reply_user_name:
+                names_by_user_id[reply_user_id] = reply_user_name
+            if user_id and asking_user:
+                names_by_user_id[user_id] = asking_user
+            genders = await self._load_genders(names_by_user_id)
+            
             # Generate answer via OpenAI
             logger.info("Generating answer via OpenAI")
-            answer = await self.openai_client.answer_question(
+            answer_kwargs = dict(
                 question=question,
                 messages=messages,
                 reply_context=reply_context,
@@ -337,6 +382,9 @@ class AnalysisService:
                 asking_user=asking_user,
                 image_description=image_description
             )
+            if genders:
+                answer_kwargs["genders"] = genders
+            answer = await self.openai_client.answer_question(**answer_kwargs)
             
             logger.info(
                 "Question answer generated",
@@ -368,7 +416,11 @@ class AnalysisService:
 
 
     
-    def _generate_cache_key(self, messages: List[MessageModel]) -> str:
+    def _generate_cache_key(
+        self,
+        messages: List[MessageModel],
+        genders: Optional[Dict[str, str]] = None
+    ) -> str:
         """
         Generate a cache key based on message content hash.
         
@@ -398,6 +450,11 @@ class AnalysisService:
                 message_data.append(
                     f"{msg.chat_id}:{msg.message_id}:{msg.text}:{reaction_summary}"
                 )
+            
+            # Known genders change the prompt, so they are part of the key.
+            # Without genders the key stays the same as before.
+            if genders:
+                message_data.append("genders:" + json.dumps(genders, sort_keys=True, ensure_ascii=False))
             
             # Create hash of the combined data
             combined = "|".join(message_data)

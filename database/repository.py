@@ -460,6 +460,70 @@ class MessageRepository:
             logger.error(f"Failed to count messages: {e}", exc_info=True)
             raise
     
+    async def find_user_by_name(self, name: str) -> Optional[tuple[int, str]]:
+        """
+        Find a user by the display name stored with their messages.
+        
+        Matches case-insensitively both "@nick" and legacy rows stored as "nick".
+        The most recent message wins if several users ever had the same name.
+        
+        Args:
+            name: "@nick", "nick" or a first name as shown in chat
+            
+        Returns:
+            (user_id, display_name) or None if not found
+        """
+        bare = name.strip().lstrip("@")
+        if not bare:
+            return None
+        conn = await self.db_connection.get_connection()
+        try:
+            cursor = await conn.execute(
+                """
+                SELECT user_id, username FROM messages
+                WHERE user_id != 0
+                  AND (LOWER(username) = LOWER(?) OR LOWER(username) = LOWER(?))
+                ORDER BY timestamp DESC
+                LIMIT 1
+                """,
+                (f"@{bare}", bare),
+            )
+            row = await cursor.fetchone()
+            return (row["user_id"], row["username"]) if row else None
+        except Exception as e:
+            logger.error(f"Failed to find user by name: {e}", exc_info=True)
+            raise
+    
+    async def get_last_display_names(self, user_ids: List[int]) -> dict:
+        """
+        Get the latest stored display name for each user.
+        
+        Args:
+            user_ids: Telegram user IDs
+            
+        Returns:
+            Dict {user_id: display_name} for users that have messages
+        """
+        if not user_ids:
+            return {}
+        conn = await self.db_connection.get_connection()
+        try:
+            placeholders = ",".join("?" for _ in user_ids)
+            cursor = await conn.execute(
+                f"""
+                SELECT m.user_id, m.username FROM messages m
+                JOIN (
+                    SELECT user_id, MAX(timestamp) AS ts FROM messages
+                    WHERE user_id IN ({placeholders}) GROUP BY user_id
+                ) last ON last.user_id = m.user_id AND last.ts = m.timestamp
+                """,
+                tuple(user_ids),
+            )
+            return {row["user_id"]: row["username"] for row in await cursor.fetchall()}
+        except Exception as e:
+            logger.error(f"Failed to get display names: {e}", exc_info=True)
+            raise
+    
     async def get_distinct_chats(self) -> List[dict]:
         """
         Get list of distinct chats with message counts.
@@ -1019,3 +1083,111 @@ class GroupRepository:
             logger.error(f"Failed to check if group is enabled: {e}", exc_info=True)
             # Default to enabled on error
             return True
+
+
+class UserGenderRepository:
+    """Repository for user genders set by the admin (global for all chats)."""
+    
+    VALID_GENDERS = ("m", "f")
+    
+    def __init__(self, db_connection: DatabaseConnection):
+        """
+        Initialize user gender repository.
+        
+        Args:
+            db_connection: Database connection manager
+        """
+        self.db_connection = db_connection
+    
+    async def set(self, user_id: int, gender: str) -> None:
+        """
+        Set gender for a user.
+        
+        Args:
+            user_id: Telegram user ID
+            gender: "m" or "f"
+        """
+        if gender not in self.VALID_GENDERS:
+            raise ValueError(f"gender must be one of {self.VALID_GENDERS}")
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO user_genders (user_id, gender, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    gender = excluded.gender,
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, gender, datetime.now()),
+            )
+            await conn.commit()
+            logger.debug(f"Gender set for user {user_id}: {gender}")
+        except Exception as e:
+            logger.error(f"Failed to set gender: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+    
+    async def delete(self, user_id: int) -> bool:
+        """
+        Remove gender for a user.
+        
+        Args:
+            user_id: Telegram user ID
+            
+        Returns:
+            True if a record was deleted
+        """
+        conn = await self.db_connection.get_connection()
+        try:
+            cursor = await conn.execute(
+                "DELETE FROM user_genders WHERE user_id = ?", (user_id,)
+            )
+            await conn.commit()
+            return cursor.rowcount > 0
+        except Exception as e:
+            logger.error(f"Failed to delete gender: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+    
+    async def get_many(self, user_ids: List[int]) -> dict:
+        """
+        Get genders for several users.
+        
+        Args:
+            user_ids: Telegram user IDs
+            
+        Returns:
+            Dict {user_id: "m" | "f"} only for users with a gender set
+        """
+        ids = [uid for uid in set(user_ids) if uid]
+        if not ids:
+            return {}
+        conn = await self.db_connection.get_connection()
+        try:
+            placeholders = ",".join("?" for _ in ids)
+            cursor = await conn.execute(
+                f"SELECT user_id, gender FROM user_genders WHERE user_id IN ({placeholders})",
+                tuple(ids),
+            )
+            return {row["user_id"]: row["gender"] for row in await cursor.fetchall()}
+        except Exception as e:
+            logger.error(f"Failed to get genders: {e}", exc_info=True)
+            raise
+    
+    async def get_all(self) -> dict:
+        """
+        Get all stored genders.
+        
+        Returns:
+            Dict {user_id: "m" | "f"}
+        """
+        conn = await self.db_connection.get_connection()
+        try:
+            cursor = await conn.execute(
+                "SELECT user_id, gender FROM user_genders ORDER BY updated_at DESC"
+            )
+            return {row["user_id"]: row["gender"] for row in await cursor.fetchall()}
+        except Exception as e:
+            logger.error(f"Failed to get all genders: {e}", exc_info=True)
+            raise

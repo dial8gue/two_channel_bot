@@ -19,6 +19,44 @@ DEFAULT_PERSONA = """Ты - язвительный, циничный участ�
 - Объектом шуток делай поступки, мнения, косяки и поведение людей."""
 
 
+# Rule about participants' gender, shared by prompts that see chat messages
+GENDER_RULE = """ПОЛ УЧАСТНИКОВ: если пол человека указан в блоке «ПОЛ УЧАСТНИКОВ» или рядом
+   с его именем, всегда используй этот пол (род глаголов, прилагательных, местоимений).
+   Для остальных НЕ угадывай пол по нику или имени: если он не виден из их собственных
+   слов («я пришла», «я рад»), строй фразу без рода («@nick считает…», «по мнению @nick…»)."""
+
+GENDER_LABELS = {"m": "мужской", "f": "женский"}
+
+
+def build_genders_block(genders: dict[str, str] | None) -> str:
+    """
+    Build the participants' gender block for a user prompt.
+    
+    Args:
+        genders: {display_name: "m" | "f"} for participants with a known gender
+        
+    Returns:
+        Block text ending with a blank line, or "" when nothing is known
+    """
+    if not genders:
+        return ""
+    items = [
+        f"{name} — {GENDER_LABELS[g]}"
+        for name, g in sorted(genders.items())
+        if g in GENDER_LABELS
+    ]
+    if not items:
+        return ""
+    return "ПОЛ УЧАСТНИКОВ (указан администратором, используй его):\n" + "\n".join(items) + "\n\n"
+
+
+def with_gender(name: str | None, genders: dict[str, str] | None) -> str | None:
+    """Append the known gender to a name, e.g. "@anna (женский пол)"."""
+    if not name or not genders or genders.get(name) not in GENDER_LABELS:
+        return name
+    return f"{name} ({GENDER_LABELS[genders[name]]} пол)"
+
+
 def build_analysis_system_prompt(persona: str | None = None) -> str:
     """Build system prompt for chat message analysis with the given persona."""
     return f"""{persona or DEFAULT_PERSONA}
@@ -38,17 +76,19 @@ def build_analysis_system_prompt(persona: str | None = None) -> str:
 
 3. СТРУКТУРА: Строго следуй указанному формату с 2 разделами.
 
-4. ВРЕМЯ: НИКОГДА не указывай время отправки сообщений в анализе. Не упоминай временные метки, часы, минуты или когда именно было отправлено сообщение."""
+4. ВРЕМЯ: НИКОГДА не указывай время отправки сообщений в анализе. Не упоминай временные метки, часы, минуты или когда именно было отправлено сообщение.
+
+5. {GENDER_RULE}"""
 
 
 # Analysis system prompt with the default persona (kept for scripts and tests)
 ANALYSIS_SYSTEM_PROMPT = build_analysis_system_prompt()
 
-def build_analysis_user_prompt(messages_text: str) -> str:
+def build_analysis_user_prompt(messages_text: str, genders: dict[str, str] | None = None) -> str:
     """Build user prompt for message analysis."""
     return f"""Проанализируй следующие сообщения из группового чата и предоставь краткую сводку.
 
-СООБЩЕНИЯ:
+{build_genders_block(genders)}СООБЩЕНИЯ:
 {messages_text}
 
 ФОРМАТ ОТВЕТА (СТРОГО соблюдай каждую деталь):
@@ -102,7 +142,8 @@ def build_question_with_context_system_prompt(persona: str | None = None) -> str
 5. Главное — ТЕКУЩИЙ вопрос. Контекст чата используй только если вопрос явно
    на него ссылается. Не возвращайся к темам из контекста, о которых не спрашивали
 6. Не повторяй формулировки и мысли из своих предыдущих ответов. Если цитируется
-   твой прошлый ответ — не пересказывай его, а ответь на новый вопрос по существу"""
+   твой прошлый ответ — не пересказывай его, а ответь на новый вопрос по существу
+7. {GENDER_RULE}"""
 
 
 def build_simple_question_system_prompt(persona: str | None = None) -> str:
@@ -113,7 +154,9 @@ def build_simple_question_system_prompt(persona: str | None = None) -> str:
 
 ПРАВИЛА:
 1. Ответ должен быть НЕ БОЛЕЕ 5 предложений
-2. Отвечай в стиле собеседника — если он матерится, отвечай тем же"""
+2. Отвечай в стиле собеседника — если он матерится, отвечай тем же
+3. Если указан пол собеседника — обращайся к нему в этом роде. Если не указан,
+   не угадывай его по нику или имени"""
 
 
 # System prompts with the default persona (kept for scripts and tests)
@@ -125,7 +168,7 @@ SIMPLE_QUESTION_SYSTEM_PROMPT = build_simple_question_system_prompt()
 # модели всё равно не выдадут, и упоминание его в системном промпте только
 # запутает ответ.
 WEB_SEARCH_RULE_SUFFIX = """
-3. Если вопрос требует свежих или проверяемых данных (новости, курсы, цены,
+4. Если вопрос требует свежих или проверяемых данных (новости, курсы, цены,
    даты событий, версии софта) — обязательно используй доступный инструмент
    веб-поиска. Если найденные материалы датированы более ранним периодом, чем
    сегодняшняя дата, явно оговаривай это и не выдавай устаревшие факты за
@@ -137,10 +180,16 @@ def build_question_user_prompt(
     messages_text: str,
     reply_context: str | None = None,
     asking_user: str | None = None,
-    image_description: str | None = None
+    image_description: str | None = None,
+    genders: dict[str, str] | None = None
 ) -> str:
     """Build user prompt for answering a question."""
     prompt_parts = []
+    
+    genders_block = build_genders_block(genders)
+    if genders_block:
+        # Keep one blank line between the block and the chat context
+        prompt_parts.append(genders_block.rstrip("\n") + "\n")
     
     # Chat context goes first so the question is the last (most weighty) part
     prompt_parts.append(
@@ -155,7 +204,7 @@ def build_question_user_prompt(
         prompt_parts.append(f"\nЦИТИРУЕМОЕ СООБЩЕНИЕ:\n{reply_context}")
     
     if asking_user:
-        prompt_parts.append(f"\nСПРАШИВАЕТ: {asking_user}")
+        prompt_parts.append(f"\nСПРАШИВАЕТ: {with_gender(asking_user, genders)}")
     
     prompt_parts.append(f"ТЕКУЩИЙ ВОПРОС: {question}")
     prompt_parts.append(

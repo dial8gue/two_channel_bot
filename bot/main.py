@@ -19,7 +19,8 @@ from database.repository import (
     ConfigRepository,
     CacheRepository,
     DebounceRepository,
-    GroupRepository
+    GroupRepository,
+    UserGenderRepository
 )
 from services.message_service import MessageService
 from services.analysis_service import AnalysisService
@@ -105,6 +106,7 @@ async def main() -> None:
         cache_repository = CacheRepository(db_connection)
         debounce_repository = DebounceRepository(db_connection)
         group_repository = GroupRepository(db_connection)
+        user_gender_repository = UserGenderRepository(db_connection)
         
         # Create utility instances
         logger.info("Creating utility instances...")
@@ -277,7 +279,8 @@ async def main() -> None:
             debounce_interval_seconds=config.debounce_interval_seconds,
             cache_ttl_minutes=config.cache_ttl_minutes,
             analysis_period_hours=config.analysis_period_hours,
-            inline_debounce_seconds=config.inline_debounce_seconds
+            inline_debounce_seconds=config.inline_debounce_seconds,
+            user_gender_repository=user_gender_repository
         )
         
         # Load saved inline_debounce_seconds override from database
@@ -302,7 +305,8 @@ async def main() -> None:
             config_repository=config_repository,
             cache_repository=cache_repository,
             group_repository=group_repository,
-            timezone=config.timezone
+            timezone=config.timezone,
+            user_gender_repository=user_gender_repository
         )
         
         # Initialize bot and dispatcher
