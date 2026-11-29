@@ -16,6 +16,7 @@ from services.message_service import MessageService
 from openai_client.client import OpenAIClient
 from utils.message_formatter import MessageFormatter
 from utils.telegram_sender import send_analysis_with_fallback, safe_reply, typing_loop
+from utils.user_display import get_user_display_name
 from config.settings import Config
 
 
@@ -1867,4 +1868,162 @@ def create_admin_router(config: Config) -> Router:
                 pass
     
     
+    @router.message(Command("set_gender"), admin_filter)
+    async def cmd_set_gender(message: Message, admin_service: AdminService):
+        """
+        Set or clear a user's gender. Stored globally (by user ID) for all chats.
+        
+        Usage:
+            reply to the user's message: /set_gender f
+            /set_gender @nick m
+            /set_gender <user_id> f
+            /set_gender @nick clear
+        """
+        usage = (
+            "Использование:\n"
+            "• ответом на сообщение пользователя: /set_gender m или /set_gender f\n"
+            "• /set_gender @nick m|f\n"
+            "• /set_gender <user_id> m|f\n"
+            "• clear вместо m|f удаляет пол\n\n"
+            "Пол сохраняется для пользователя глобально, во всех чатах.\n"
+            "Список: /genders"
+        )
+        try:
+            args = (message.text or "").split()[1:]
+            if not args:
+                await message.answer(usage, parse_mode=None)
+                return
+            
+            gender_arg = args[-1].lower()
+            try:
+                gender = _parse_gender(gender_arg)
+            except ValueError:
+                await message.answer(
+                    f"❌ Неизвестное значение «{args[-1]}». Нужно m, f или clear.\n\n{usage}",
+                    parse_mode=None,
+                )
+                return
+            
+            target = await _resolve_gender_target(message, args[:-1], admin_service)
+            if isinstance(target, str):
+                await message.answer(f"❌ {target}\n\n{usage}", parse_mode=None)
+                return
+            user_id, name = target
+            
+            changed = await admin_service.set_user_gender(user_id, gender)
+            
+            if gender is None:
+                text = (
+                    f"✅ Пол для {name} удалён." if changed
+                    else f"ℹ️ Для {name} пол и так не был указан."
+                )
+            else:
+                text = f"✅ Пол для {name}: {GENDER_TITLES[gender]}. Действует во всех чатах."
+            await message.answer(text, parse_mode=None)
+            
+            logger.info(
+                "User gender updated by admin",
+                extra={
+                    "admin_id": message.from_user.id,
+                    "target_user_id": user_id,
+                    "gender": gender or "cleared",
+                },
+            )
+        except Exception as e:
+            logger.error(
+                f"Error setting user gender: {e}",
+                extra={"admin_id": message.from_user.id if message.from_user else None},
+                exc_info=True,
+            )
+            await message.answer("❌ Ошибка при установке пола.")
+    
+    
+    @router.message(Command("genders"), admin_filter)
+    async def cmd_genders(message: Message, admin_service: AdminService):
+        """Show all users with a gender set."""
+        try:
+            items = await admin_service.list_user_genders()
+            if not items:
+                await message.answer(
+                    "Пол пока не указан ни для кого.\nУстановить: /set_gender",
+                    parse_mode=None,
+                )
+                return
+            lines = [
+                f"• {name or 'без сообщений в базе'} (id {uid}): {GENDER_TITLES[g]}"
+                for uid, name, g in items
+            ]
+            # Plain text: names may contain Markdown-breaking characters
+            await message.answer(
+                "👥 Пол пользователей (глобально):\n\n" + "\n".join(lines),
+                parse_mode=None,
+            )
+        except Exception as e:
+            logger.error(
+                f"Error listing user genders: {e}",
+                extra={"admin_id": message.from_user.id if message.from_user else None},
+                exc_info=True,
+            )
+            await message.answer("❌ Ошибка при получении списка.")
+    
+    
     return router
+
+
+GENDER_TITLES = {"m": "мужской", "f": "женский"}
+
+_GENDER_ALIASES = {
+    "m": "m", "м": "m", "male": "m", "муж": "m",
+    "f": "f", "ж": "f", "female": "f", "жен": "f",
+}
+_GENDER_CLEAR = {"clear", "none", "-", "reset", "удалить", "сброс"}
+
+
+def _parse_gender(value: str) -> Optional[str]:
+    """Return "m", "f" or None (clear). Raise ValueError on unknown input."""
+    value = value.strip().lower()
+    if value in _GENDER_CLEAR:
+        return None
+    if value in _GENDER_ALIASES:
+        return _GENDER_ALIASES[value]
+    raise ValueError(value)
+
+
+async def _resolve_gender_target(
+    message: Message,
+    target_args: list[str],
+    admin_service: AdminService,
+) -> "tuple[int, str] | str":
+    """
+    Find the user the /set_gender command is about.
+    
+    Priority: explicit argument (@nick, text mention, numeric ID), then the
+    author of the replied-to message.
+    
+    Returns:
+        (user_id, display_name) or an error message string
+    """
+    # Text mention (user without @username picked from the mention list)
+    for entity in message.entities or []:
+        if entity.type == "text_mention" and entity.user:
+            return entity.user.id, get_user_display_name(entity.user)
+    
+    if target_args:
+        raw = " ".join(target_args).strip()
+        if raw.lstrip("-").isdigit():
+            return int(raw), f"id {raw}"
+        found = await admin_service.find_user_by_name(raw)
+        if not found:
+            return (
+                f"Не нашёл пользователя «{raw}» в сохранённых сообщениях. "
+                "Ответь командой на его сообщение или укажи user_id."
+            )
+        return found
+    
+    reply = message.reply_to_message
+    if reply and reply.from_user:
+        if reply.from_user.is_bot:
+            return "Боту пол указывать не нужно."
+        return reply.from_user.id, get_user_display_name(reply.from_user)
+    
+    return "Не указан пользователь."

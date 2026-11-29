@@ -4,7 +4,7 @@ OpenAI client for analyzing Telegram messages.
 import base64
 import logging
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 from openai import AsyncOpenAI, RateLimitError, APIConnectionError
 from openai import APIError as OpenAIAPIError
 from database.models import MessageModel
@@ -20,6 +20,7 @@ from .prompts import (
     build_question_with_context_system_prompt,
     build_simple_question_system_prompt,
     build_question_user_prompt,
+    with_gender,
 )
 
 
@@ -717,12 +718,17 @@ class OpenAIClient:
         except Exception as e:
             logger.error(f"Failed to log empty response details: {e}", exc_info=True)
     
-    async def analyze_messages(self, messages: List[MessageModel]) -> str:
+    async def analyze_messages(
+        self,
+        messages: List[MessageModel],
+        genders: Optional[Dict[str, str]] = None
+    ) -> str:
         """
         Analyze messages using OpenAI API.
         
         Args:
             messages: List of messages to analyze
+            genders: Optional {display_name: "m" | "f"} for known participants
             
         Returns:
             Analysis result as formatted text
@@ -738,7 +744,7 @@ class OpenAIClient:
         
         try:
             messages_text = self._format_messages_for_prompt(messages)
-            prompt = build_analysis_user_prompt(messages_text)
+            prompt = build_analysis_user_prompt(messages_text, genders)
             
             logger.info(
                 "Sending analysis request to OpenAI",
@@ -876,7 +882,8 @@ class OpenAIClient:
         reply_context: Optional[str] = None,
         reply_timestamp: Optional[datetime] = None,
         asking_user: Optional[str] = None,
-        image_description: Optional[str] = None
+        image_description: Optional[str] = None,
+        genders: Optional[Dict[str, str]] = None
     ) -> str:
         """
         Answer user's question based on chat context.
@@ -888,6 +895,7 @@ class OpenAIClient:
             reply_timestamp: Optional timestamp of quoted message for context selection
             asking_user: Optional username of the person asking
             image_description: Optional description of attached image
+            genders: Optional {display_name: "m" | "f"} for known participants
             
         Returns:
             Answer to the question (max 5 sentences)
@@ -903,10 +911,18 @@ class OpenAIClient:
                     "Question classified as general, answering without context",
                     extra={"question_length": len(question)}
                 )
+                asker = with_gender(asking_user, genders)
+                if asker and asker != asking_user:
+                    # Only the asker's gender is relevant without chat context
+                    return await self.answer_question_simple(
+                        f"[Собеседник: {asker}]\n\n{question}"
+                    )
                 return await self.answer_question_simple(question)
             
             messages_text = self._get_context_messages_text(messages, reply_timestamp)
-            prompt = build_question_user_prompt(question, messages_text, reply_context, asking_user, image_description)
+            prompt = build_question_user_prompt(
+                question, messages_text, reply_context, asking_user, image_description, genders
+            )
             
             logger.info(
                 "Sending question request to OpenAI",

@@ -141,6 +141,8 @@ async def _handle_question(
     # Get context from quoted message (if any)
     reply_context = None
     reply_timestamp = None
+    reply_user_id = None
+    reply_user_name = None
     
     if message.reply_to_message:
         reply_msg = message.reply_to_message
@@ -152,6 +154,9 @@ async def _handle_question(
                 reply_context = f"[ТВОЙ ПРЕДЫДУЩИЙ ОТВЕТ, не повторяй его] {reply_text}"
             else:
                 reply_context = f"{reply_username}: {reply_text}"
+                if reply_msg.from_user:
+                    reply_user_id = reply_msg.from_user.id
+                    reply_user_name = reply_username
             # Get timestamp of quoted message
             if reply_msg.date:
                 reply_timestamp = reply_msg.date.replace(tzinfo=timezone.utc)
@@ -185,7 +190,9 @@ async def _handle_question(
             reply_timestamp=reply_timestamp,
             bypass_debounce=is_admin,
             asking_user=asking_user,
-            image_description=image_description
+            image_description=image_description,
+            reply_user_id=reply_user_id,
+            reply_user_name=reply_user_name
         )
         
         # Stop typing indicator

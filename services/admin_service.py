@@ -5,7 +5,13 @@ import logging
 from datetime import datetime
 from typing import Dict, Any, Optional
 
-from database.repository import MessageRepository, ConfigRepository, CacheRepository, GroupRepository
+from database.repository import (
+    MessageRepository,
+    ConfigRepository,
+    CacheRepository,
+    GroupRepository,
+    UserGenderRepository,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -47,7 +53,8 @@ class AdminService:
         config_repository: ConfigRepository,
         cache_repository: CacheRepository,
         group_repository: GroupRepository,
-        timezone: Optional[str] = None
+        timezone: Optional[str] = None,
+        user_gender_repository: Optional[UserGenderRepository] = None
     ):
         """
         Initialize admin service.
@@ -58,12 +65,60 @@ class AdminService:
             cache_repository: Repository for cache operations
             group_repository: Repository for group operations
             timezone: IANA timezone identifier for timestamp formatting (optional)
+            user_gender_repository: Repository for user genders (optional)
         """
         self.message_repository = message_repository
         self.config_repository = config_repository
         self.cache_repository = cache_repository
         self.group_repository = group_repository
         self.timezone = timezone
+        self.user_gender_repository = user_gender_repository
+    
+    def _require_gender_repository(self) -> UserGenderRepository:
+        if self.user_gender_repository is None:
+            raise RuntimeError("User gender repository is not configured")
+        return self.user_gender_repository
+    
+    async def find_user_by_name(self, name: str) -> Optional[tuple[int, str]]:
+        """
+        Find a user ID by "@nick" or first name seen in stored messages.
+        
+        Returns:
+            (user_id, display_name) or None if the bot has no messages from this user
+        """
+        return await self.message_repository.find_user_by_name(name)
+    
+    async def set_user_gender(self, user_id: int, gender: Optional[str]) -> bool:
+        """
+        Set or clear a user's gender (global for all chats).
+        
+        Args:
+            user_id: Telegram user ID
+            gender: "m", "f", or None to clear
+            
+        Returns:
+            True if something was stored or deleted
+        """
+        repo = self._require_gender_repository()
+        if gender is None:
+            deleted = await repo.delete(user_id)
+            logger.info("User gender cleared", extra={"user_id": user_id, "deleted": deleted})
+            return deleted
+        await repo.set(user_id, gender)
+        logger.info("User gender set", extra={"user_id": user_id, "gender": gender})
+        return True
+    
+    async def list_user_genders(self) -> list[tuple[int, Optional[str], str]]:
+        """
+        List all users with a gender set.
+        
+        Returns:
+            [(user_id, last_display_name or None, gender)], newest first
+        """
+        repo = self._require_gender_repository()
+        genders = await repo.get_all()
+        names = await self.message_repository.get_last_display_names(list(genders))
+        return [(uid, names.get(uid), g) for uid, g in genders.items()]
     
     async def clear_database(self) -> None:
         """

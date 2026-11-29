@@ -81,6 +81,8 @@ async def set_commands():
             BotCommand(command="set_web_max_results", description="Max результатов на поиск"),
             BotCommand(command="set_web_max_total_results", description="Max суммарных результатов"),
             BotCommand(command="set_web_context_size", description="Размер фрагмента Web Search"),
+            BotCommand(command="set_gender", description="Пол пользователя: @nick m|f|clear"),
+            BotCommand(command="genders", description="Список пользователей с полом"),
             BotCommand(command="manage_groups", description="Управление группами"),
         ]
         
