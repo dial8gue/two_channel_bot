@@ -103,6 +103,16 @@ class DatabaseConnection:
                 )
             """)
             
+            # Create user genders table (global, keyed by Telegram user id)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS user_genders (
+                    user_id INTEGER PRIMARY KEY,
+                    gender TEXT NOT NULL CHECK (gender IN ('f', 'm')),
+                    username TEXT,
+                    updated_at DATETIME NOT NULL
+                )
+            """)
+            
             await conn.commit()
             logger.info(f"Database initialized successfully at {self.db_path}")
             

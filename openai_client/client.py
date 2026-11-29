@@ -4,7 +4,7 @@ OpenAI client for analyzing Telegram messages.
 import base64
 import logging
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 from openai import AsyncOpenAI, RateLimitError, APIConnectionError
 from openai import APIError as OpenAIAPIError
 from database.models import MessageModel
@@ -20,6 +20,7 @@ from .prompts import (
     build_question_with_context_system_prompt,
     build_simple_question_system_prompt,
     build_question_user_prompt,
+    build_genders_block,
 )
 
 
@@ -717,12 +718,17 @@ class OpenAIClient:
         except Exception as e:
             logger.error(f"Failed to log empty response details: {e}", exc_info=True)
     
-    async def analyze_messages(self, messages: List[MessageModel]) -> str:
+    async def analyze_messages(
+        self,
+        messages: List[MessageModel],
+        genders: Optional[Dict[str, str]] = None
+    ) -> str:
         """
         Analyze messages using OpenAI API.
         
         Args:
             messages: List of messages to analyze
+            genders: Optional mapping "display name -> 'f' | 'm'" of known participants
             
         Returns:
             Analysis result as formatted text
@@ -738,7 +744,7 @@ class OpenAIClient:
         
         try:
             messages_text = self._format_messages_for_prompt(messages)
-            prompt = build_analysis_user_prompt(messages_text)
+            prompt = build_analysis_user_prompt(messages_text, build_genders_block(genders))
             
             logger.info(
                 "Sending analysis request to OpenAI",
@@ -876,7 +882,8 @@ class OpenAIClient:
         reply_context: Optional[str] = None,
         reply_timestamp: Optional[datetime] = None,
         asking_user: Optional[str] = None,
-        image_description: Optional[str] = None
+        image_description: Optional[str] = None,
+        genders: Optional[Dict[str, str]] = None
     ) -> str:
         """
         Answer user's question based on chat context.
@@ -888,6 +895,7 @@ class OpenAIClient:
             reply_timestamp: Optional timestamp of quoted message for context selection
             asking_user: Optional username of the person asking
             image_description: Optional description of attached image
+            genders: Optional mapping "display name -> 'f' | 'm'" of known participants
             
         Returns:
             Answer to the question (max 5 sentences)
@@ -903,10 +911,17 @@ class OpenAIClient:
                     "Question classified as general, answering without context",
                     extra={"question_length": len(question)}
                 )
-                return await self.answer_question_simple(question)
+                asker_genders = (
+                    {asking_user: genders[asking_user]}
+                    if genders and asking_user in genders else None
+                )
+                return await self.answer_question_simple(question, genders=asker_genders)
             
             messages_text = self._get_context_messages_text(messages, reply_timestamp)
-            prompt = build_question_user_prompt(question, messages_text, reply_context, asking_user, image_description)
+            prompt = build_question_user_prompt(
+                question, messages_text, reply_context, asking_user, image_description,
+                genders_block=build_genders_block(genders)
+            )
             
             logger.info(
                 "Sending question request to OpenAI",
@@ -1030,7 +1045,11 @@ class OpenAIClient:
         
         return "\n".join(message_lines) if message_lines else "Нет сообщений в контексте"
     
-    async def answer_question_simple(self, question: str) -> str:
+    async def answer_question_simple(
+        self,
+        question: str,
+        genders: Optional[Dict[str, str]] = None
+    ) -> str:
         """
         Answer question without chat context (for private messages).
         
@@ -1058,6 +1077,9 @@ class OpenAIClient:
             # "openrouter:web_search"), and the SDK would reject it in its
             # strict ``tools`` typing otherwise.
             system_content = build_simple_question_system_prompt(self.persona)
+            genders_block = build_genders_block(genders)
+            if genders_block:
+                system_content += "\n\n" + genders_block
             if self.web_search_enabled:
                 # When web search is on, both the date anchor and the
                 # "use the tool" rule become relevant. We append them as

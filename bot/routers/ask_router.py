@@ -142,6 +142,11 @@ async def _handle_question(
     reply_context = None
     reply_timestamp = None
     
+    # Users whose gender may be needed in the prompt: {user_id: display name}
+    extra_users = {}
+    if message.from_user and asking_user:
+        extra_users[message.from_user.id] = asking_user
+    
     if message.reply_to_message:
         reply_msg = message.reply_to_message
         reply_username = get_user_display_name(reply_msg.from_user)
@@ -152,6 +157,8 @@ async def _handle_question(
                 reply_context = f"[ТВОЙ ПРЕДЫДУЩИЙ ОТВЕТ, не повторяй его] {reply_text}"
             else:
                 reply_context = f"{reply_username}: {reply_text}"
+                if reply_msg.from_user:
+                    extra_users[reply_msg.from_user.id] = reply_username
             # Get timestamp of quoted message
             if reply_msg.date:
                 reply_timestamp = reply_msg.date.replace(tzinfo=timezone.utc)
@@ -185,7 +192,8 @@ async def _handle_question(
             reply_timestamp=reply_timestamp,
             bypass_debounce=is_admin,
             asking_user=asking_user,
-            image_description=image_description
+            image_description=image_description,
+            extra_users=extra_users
         )
         
         # Stop typing indicator

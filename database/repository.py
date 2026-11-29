@@ -3,7 +3,7 @@ Repository layer for database operations.
 """
 import logging
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from database.connection import DatabaseConnection
 from database.models import MessageModel, ConfigModel, CacheModel, DebounceModel, GroupModel
@@ -1019,3 +1019,136 @@ class GroupRepository:
             logger.error(f"Failed to check if group is enabled: {e}", exc_info=True)
             # Default to enabled on error
             return True
+
+
+class UserGenderRepository:
+    """Repository for global user gender storage ('f' or 'm', keyed by user id)."""
+    
+    # SQLite limits the number of bound variables, so IN (...) queries are chunked
+    _CHUNK_SIZE = 500
+    
+    def __init__(self, db_connection: DatabaseConnection):
+        """
+        Initialize user gender repository.
+        
+        Args:
+            db_connection: Database connection manager
+        """
+        self.db_connection = db_connection
+    
+    async def get(self, user_id: int) -> Optional[str]:
+        """Return gender ('f' or 'm') of the user or None if not set."""
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT gender FROM user_genders WHERE user_id = ?",
+            (user_id,)
+        )
+        row = await cursor.fetchone()
+        return row['gender'] if row else None
+    
+    async def get_many(self, user_ids: Iterable[int]) -> Dict[int, str]:
+        """Return {user_id: gender} for the given users that have a gender set."""
+        ids = list(set(user_ids))
+        result: Dict[int, str] = {}
+        if not ids:
+            return result
+        
+        conn = await self.db_connection.get_connection()
+        for i in range(0, len(ids), self._CHUNK_SIZE):
+            chunk = ids[i:i + self._CHUNK_SIZE]
+            placeholders = ",".join("?" * len(chunk))
+            cursor = await conn.execute(
+                f"SELECT user_id, gender FROM user_genders WHERE user_id IN ({placeholders})",
+                chunk
+            )
+            for row in await cursor.fetchall():
+                result[row['user_id']] = row['gender']
+        return result
+    
+    async def set(self, user_id: int, gender: str, username: Optional[str] = None) -> None:
+        """
+        Save gender for the user (overwrites the previous value).
+        
+        Args:
+            user_id: Telegram user id
+            gender: 'f' or 'm'
+            username: Display name at the time of saving (used to resolve @username later)
+        """
+        if gender not in ("f", "m"):
+            raise ValueError(f"Invalid gender: {gender!r}")
+        
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO user_genders (user_id, gender, username, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    gender = excluded.gender,
+                    username = COALESCE(excluded.username, user_genders.username),
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, gender, username, datetime.now())
+            )
+            await conn.commit()
+            logger.debug(f"User gender set: user_id={user_id}")
+        except Exception as e:
+            logger.error(f"Failed to set user gender: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+    
+    async def get_all(self) -> List[dict]:
+        """Return all saved genders as [{'user_id', 'gender', 'username'}], ordered by username."""
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT user_id, gender, username FROM user_genders "
+            "ORDER BY LOWER(COALESCE(username, '')), user_id"
+        )
+        return [
+            {"user_id": r["user_id"], "gender": r["gender"], "username": r["username"]}
+            for r in await cursor.fetchall()
+        ]
+    
+    async def delete(self, user_id: int) -> None:
+        """Remove gender of the user."""
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute("DELETE FROM user_genders WHERE user_id = ?", (user_id,))
+            await conn.commit()
+        except Exception as e:
+            logger.error(f"Failed to delete user gender: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+    
+    async def find_user_id_by_username(self, username: str) -> Optional[int]:
+        """
+        Resolve @username to a Telegram user id.
+        
+        Looks at the latest saved message with this username first, then at
+        usernames stored together with genders.
+        
+        Args:
+            username: Username with or without leading '@'
+            
+        Returns:
+            User id or None if the user is unknown
+        """
+        name = "@" + username.lstrip("@").lower()
+        conn = await self.db_connection.get_connection()
+        
+        cursor = await conn.execute(
+            "SELECT user_id FROM messages WHERE LOWER(username) = ? "
+            "ORDER BY timestamp DESC LIMIT 1",
+            (name,)
+        )
+        row = await cursor.fetchone()
+        if row:
+            return row['user_id']
+        
+        cursor = await conn.execute(
+            "SELECT user_id FROM user_genders WHERE LOWER(username) = ? "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (name,)
+        )
+        row = await cursor.fetchone()
+        return row['user_id'] if row else None

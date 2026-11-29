@@ -19,6 +19,35 @@ DEFAULT_PERSONA = """Ты - язвительный, циничный участ�
 - Объектом шуток делай поступки, мнения, косяки и поведение людей."""
 
 
+GENDER_LABELS = {"f": "женский", "m": "мужской"}
+
+
+def build_genders_block(genders: dict[str, str] | None) -> str:
+    """
+    Build a prompt block with known genders of chat participants.
+
+    Args:
+        genders: Mapping "display name -> 'f' | 'm'"
+
+    Returns:
+        Text block or an empty string if no genders are known.
+    """
+    if not genders:
+        return ""
+    lines = [
+        f"- {name}: {GENDER_LABELS[gender]}"
+        for name, gender in sorted(genders.items())
+        if gender in GENDER_LABELS
+    ]
+    if not lines:
+        return ""
+    return (
+        "ПОЛ УЧАСТНИКОВ (строго соблюдай соответствующий род глаголов, местоимений "
+        "и прилагательных, когда обращаешься к ним или говоришь о них):\n"
+        + "\n".join(lines)
+    )
+
+
 def build_analysis_system_prompt(persona: str | None = None) -> str:
     """Build system prompt for chat message analysis with the given persona."""
     return f"""{persona or DEFAULT_PERSONA}
@@ -44,13 +73,14 @@ def build_analysis_system_prompt(persona: str | None = None) -> str:
 # Analysis system prompt with the default persona (kept for scripts and tests)
 ANALYSIS_SYSTEM_PROMPT = build_analysis_system_prompt()
 
-def build_analysis_user_prompt(messages_text: str) -> str:
+def build_analysis_user_prompt(messages_text: str, genders_block: str = "") -> str:
     """Build user prompt for message analysis."""
+    genders_part = f"\n{genders_block}\n" if genders_block else ""
     return f"""Проанализируй следующие сообщения из группового чата и предоставь краткую сводку.
 
 СООБЩЕНИЯ:
 {messages_text}
-
+{genders_part}
 ФОРМАТ ОТВЕТА (СТРОГО соблюдай каждую деталь):
 
 *1. Основные темы обсуждения*
@@ -137,7 +167,8 @@ def build_question_user_prompt(
     messages_text: str,
     reply_context: str | None = None,
     asking_user: str | None = None,
-    image_description: str | None = None
+    image_description: str | None = None,
+    genders_block: str | None = None
 ) -> str:
     """Build user prompt for answering a question."""
     prompt_parts = []
@@ -147,6 +178,9 @@ def build_question_user_prompt(
         "КОНТЕКСТ ЧАТА (сообщения вокруг цитаты, только как фон, "
         f"не обязан быть связан с вопросом):\n{messages_text}"
     )
+    
+    if genders_block:
+        prompt_parts.append(f"\n{genders_block}")
     
     if image_description:
         prompt_parts.append(f"\nПРИКРЕПЛЁННОЕ ИЗОБРАЖЕНИЕ (описание):\n{image_description}")

@@ -4,13 +4,15 @@ import asyncio
 import logging
 from aiogram import Router
 from aiogram.types import Message
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.enums import ChatType
 
 from services.analysis_service import AnalysisService
+from services.gender_service import GenderService
 from utils.telegram_sender import send_analysis_with_fallback, safe_reply, typing_loop
 from utils.message_formatter import MessageFormatter
 from config.settings import Config
+from utils.user_display import get_user_display_name
 
 
 logger = logging.getLogger(__name__)
@@ -134,6 +136,48 @@ def create_user_router(config: Config) -> Router:
                 },
                 exc_info=True
             )
+            try:
+                await message.answer("❌ Произошла ошибка при выполнении команды.")
+            except Exception:
+                pass
+    
+    @router.message(
+        Command("gender"),
+        lambda message: message.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP]
+    )
+    async def cmd_gender(
+        message: Message,
+        command: CommandObject,
+        gender_service: GenderService,
+        config: Config
+    ):
+        """
+        Handle /gender: set gender (f/m) for yourself.
+        
+        Admin can also set it for others: "/gender @username f" or by replying
+        to the user's message with "/gender f".
+        """
+        if message.from_user is None:
+            return
+        try:
+            reply_target = None
+            reply_msg = message.reply_to_message
+            if reply_msg and reply_msg.from_user and not reply_msg.from_user.is_bot:
+                reply_target = (
+                    reply_msg.from_user.id,
+                    get_user_display_name(reply_msg.from_user)
+                )
+            
+            text = await gender_service.handle_command(
+                actor_id=message.from_user.id,
+                actor_name=get_user_display_name(message.from_user),
+                is_admin=message.from_user.id == config.admin_id,
+                args=command.args or "",
+                reply_target=reply_target
+            )
+            await message.reply(text, parse_mode=None)
+        except Exception as e:
+            logger.error(f"Error in /gender command: {e}", exc_info=True)
             try:
                 await message.answer("❌ Произошла ошибка при выполнении команды.")
             except Exception:

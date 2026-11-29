@@ -6,17 +6,19 @@ from typing import Optional
 
 from aiogram import Router, Bot
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.enums import ParseMode, ChatType
 
 from bot.filters.admin_filter import IsAdminFilter
 from services.analysis_service import AnalysisService
 from services.admin_service import AdminService
 from services.message_service import MessageService
+from services.gender_service import GenderService
 from openai_client.client import OpenAIClient
 from utils.message_formatter import MessageFormatter
 from utils.telegram_sender import send_analysis_with_fallback, safe_reply, typing_loop
 from config.settings import Config
+from utils.user_display import get_user_display_name
 
 
 logger = logging.getLogger(__name__)
@@ -1278,6 +1280,73 @@ def create_admin_router(config: Config) -> Router:
                 exc_info=True,
             )
             await message.answer("❌ Ошибка при сбросе персоны.")
+    @router.message(Command("set_gender"), admin_filter)
+    async def cmd_set_gender(
+        message: Message,
+        command: CommandObject,
+        gender_service: GenderService,
+        config: Config
+    ):
+        """
+        Set gender of a specific user (global, stored in the DB).
+        
+        Usage: /set_gender @username f|m (or numeric user id); /set_gender @username clear
+        In a group it also works as a reply to the user's message: /set_gender f
+        """
+        try:
+            args = command.args or ""
+            reply_target = None
+            reply_msg = message.reply_to_message
+            if reply_msg and reply_msg.from_user and not reply_msg.from_user.is_bot:
+                reply_target = (
+                    reply_msg.from_user.id,
+                    get_user_display_name(reply_msg.from_user)
+                )
+            
+            if not args.strip() and reply_target is None:
+                await message.answer(
+                    "Использование: /set_gender @username f|m\n"
+                    "f - женский, m - мужской, clear - сбросить.\n"
+                    "Вместо @username можно указать числовой id. "
+                    "Пользователь должен быть среди сохранённых сообщений "
+                    "или ему уже должен быть задан пол.",
+                    parse_mode=None
+                )
+                return
+            
+            text = await gender_service.handle_command(
+                actor_id=message.from_user.id,
+                actor_name=get_user_display_name(message.from_user),
+                is_admin=True,
+                args=args,
+                reply_target=reply_target
+            )
+            await message.answer(text, parse_mode=None)
+        except Exception as e:
+            logger.error(f"Error in /set_gender command: {e}", exc_info=True)
+            await message.answer("❌ Не удалось сохранить пол.")
+    
+    @router.message(
+        Command("genders"),
+        admin_filter,
+        lambda message: message.chat.type == ChatType.PRIVATE
+    )
+    async def cmd_genders(message: Message, gender_service: GenderService):
+        """Show all users with a saved gender (private chat only, plain text, split to fit limits)."""
+        try:
+            text = await gender_service.format_list()
+            chunk = ""
+            for line in text.split("\n"):
+                if len(chunk) + len(line) + 1 > 3500:
+                    await message.answer(chunk, parse_mode=None)
+                    chunk = ""
+                chunk += line + "\n"
+            if chunk:
+                await message.answer(chunk, parse_mode=None)
+        except Exception as e:
+            logger.error(f"Error in /genders command: {e}", exc_info=True)
+            await message.answer("❌ Не удалось получить список.")
+    
     @router.message(Command("set_inline_debounce"), admin_filter)
     async def cmd_set_inline_debounce(
         message: Message,
