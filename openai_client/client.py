@@ -1164,12 +1164,19 @@ class OpenAIClient:
             logger.error("Unexpected error while answering simple question", exc_info=True)
             raise OpenAIClientError(f"Ошибка: {str(e)}") from e
 
-    async def describe_image(self, image_data: bytes) -> str:
+    async def describe_image(
+        self,
+        image_data: bytes,
+        system_prompt: Optional[str] = None,
+        mime_type: str = "image/jpeg",
+    ) -> str:
         """
         Describe image content using vision model.
         
         Args:
             image_data: Raw image bytes
+            system_prompt: Override for the default image description prompt
+            mime_type: MIME type of image_data (e.g. image/webp for stickers)
             
         Returns:
             Text description of the image
@@ -1194,14 +1201,14 @@ class OpenAIClient:
             response = await self.client.chat.completions.create(
                 model=self.vision_model,
                 messages=[
-                    {"role": "system", "content": IMAGE_DESCRIPTION_SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt or IMAGE_DESCRIPTION_SYSTEM_PROMPT},
                     {
                         "role": "user",
                         "content": [
                             {
                                 "type": "image_url",
                                 "image_url": {
-                                    "url": f"data:image/jpeg;base64,{b64_image}"
+                                    "url": f"data:{mime_type};base64,{b64_image}"
                                 }
                             }
                         ]

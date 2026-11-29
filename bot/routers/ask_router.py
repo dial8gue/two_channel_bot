@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+from collections import OrderedDict
 from aiogram import Router, Bot, F
 from aiogram.types import Message
 from aiogram.filters import Command
@@ -11,6 +12,7 @@ from aiogram.dispatcher.event.bases import SkipHandler
 
 from services.analysis_service import AnalysisService
 from openai_client.client import OpenAIClient, OpenAIClientError
+from openai_client.prompts import STICKER_DESCRIPTION_SYSTEM_PROMPT
 from utils.message_formatter import MessageFormatter
 from utils.telegram_sender import safe_reply, typing_loop
 from utils.user_display import get_user_display_name
@@ -56,58 +58,141 @@ def _check_bot_mention(text: str, bot_username: str) -> tuple[bool, str]:
     return False, ""
 
 
+# LRU cache of sticker/GIF descriptions: (file_unique_id, vision_model) -> text.
+# Kept in memory only: the key contains the model, so switching it invalidates entries.
+_MEDIA_CACHE_SIZE = 500
+_media_description_cache: "OrderedDict[tuple[str, str], str]" = OrderedDict()
+
+_FAILED_DESCRIPTION = "Не удалось описать изображение."
+
+
+def _detect_mime(data: bytes) -> str:
+    """Detect image MIME type by magic bytes (Telegram previews are JPEG or WebP)."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    return "image/jpeg"
+
+
+def _cache_get(key: tuple[str, str]) -> str | None:
+    value = _media_description_cache.get(key)
+    if value is not None:
+        _media_description_cache.move_to_end(key)
+    return value
+
+
+def _cache_put(key: tuple[str, str], value: str) -> None:
+    _media_description_cache[key] = value
+    _media_description_cache.move_to_end(key)
+    while len(_media_description_cache) > _MEDIA_CACHE_SIZE:
+        _media_description_cache.popitem(last=False)
+
+
+def _pick_media(message: Message):
+    """
+    Find an image-like attachment in the message, then in the replied message.
+
+    Returns:
+        Tuple (kind, source_message, file) where kind is "photo", "sticker" or "animation"
+        and file is the Telegram object to download, or None if nothing suitable.
+    """
+    for msg in (message, message.reply_to_message):
+        if not msg:
+            continue
+        if msg.photo:
+            return "photo", msg, msg.photo[-1]
+        if msg.sticker:
+            sticker = msg.sticker
+            if sticker.is_animated or sticker.is_video:
+                # .tgs / .webm cannot be sent to a vision model: use the static preview
+                if sticker.thumbnail:
+                    return "sticker", msg, sticker.thumbnail
+                continue
+            return "sticker", msg, sticker
+        if msg.animation and msg.animation.thumbnail:
+            return "animation", msg, msg.animation.thumbnail
+    return None
+
+
 async def _extract_image_description(message: Message, openai_client: OpenAIClient) -> str | None:
     """
-    Extract and describe image from message or its reply.
+    Extract and describe an image attachment from the message or its reply.
 
-    Checks for photo in the message itself first, then in the replied message.
-    Downloads the largest available photo and sends it to the vision model.
+    Supports photos, stickers and GIFs. Animated/video stickers and GIFs are
+    described by their static preview. Sticker/GIF descriptions are cached in memory.
 
     Args:
-        message: Telegram message (may contain photo or reply to photo)
+        message: Telegram message (may contain media or reply to media)
         openai_client: OpenAI client with vision support
 
     Returns:
-        Image description string or None if no image found
+        Image description string or None if no image found or description failed
     """
-    # Determine which message has the photo
-    photo_message = None
-
-    if message.photo:
-        photo_message = message
-    elif message.reply_to_message and message.reply_to_message.photo:
-        photo_message = message.reply_to_message
-
-    if not photo_message:
+    picked = _pick_media(message)
+    if not picked:
         return None
+
+    kind, source, media = picked
+    is_photo = kind == "photo"
+    cache_key = (media.file_unique_id, openai_client.vision_model)
+
+    if not is_photo:
+        cached = _cache_get(cache_key)
+        if cached:
+            return cached
 
     try:
         from io import BytesIO
 
-        photo = photo_message.photo[-1]
-
         logger.info(
             "Downloading image for vision",
             extra={
-                "file_id": photo.file_id,
-                "width": photo.width,
-                "height": photo.height,
-                "file_size": photo.file_size
+                "kind": kind,
+                "file_id": media.file_id,
+                "width": getattr(media, "width", None),
+                "height": getattr(media, "height", None),
+                "file_size": media.file_size
             }
         )
 
         buf = BytesIO()
-        await message.bot.download(photo, destination=buf)
+        await message.bot.download(media, destination=buf)
         image_data = buf.getvalue()
 
-        description = await openai_client.describe_image(image_data)
+        if is_photo:
+            description = await openai_client.describe_image(image_data)
+            logger.info(
+                "Image described successfully",
+                extra={"description_length": len(description)}
+            )
+            return description
+
+        description = await openai_client.describe_image(
+            image_data,
+            system_prompt=STICKER_DESCRIPTION_SYSTEM_PROMPT,
+            mime_type=_detect_mime(image_data),
+        )
+        description = (description or "").strip()
+        if not description or description == _FAILED_DESCRIPTION:
+            return None
+
+        if kind == "sticker":
+            emoji = source.sticker.emoji
+            prefix = "Стикер" + (f" (эмодзи: {emoji})" if emoji else "")
+        else:
+            prefix = "GIF (виден только один кадр)"
+        result = f"{prefix}. Предположительное описание: {description}"
+
+        # Do not cache uncertain descriptions: they would be reused forever
+        if "не уверен" not in description.lower():
+            _cache_put(cache_key, result)
 
         logger.info(
-            "Image described successfully",
-            extra={"description_length": len(description)}
+            "Sticker/GIF described successfully",
+            extra={"kind": kind, "description_length": len(result)}
         )
-
-        return description
+        return result
 
     except OpenAIClientError as e:
         logger.warning(f"Failed to describe image: {e}")
@@ -115,7 +200,6 @@ async def _extract_image_description(message: Message, openai_client: OpenAIClie
     except Exception as e:
         logger.error(f"Error extracting image: {e}", exc_info=True)
         return None
-
 
 
 async def _handle_question(
