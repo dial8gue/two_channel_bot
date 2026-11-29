@@ -805,6 +805,16 @@ class OpenAIClient:
                 f"Неожиданная ошибка при анализе: {str(e)}"
             ) from e
     
+    @staticmethod
+    def _build_reply_suffix(msg: MessageModel, by_id: Dict[tuple, MessageModel]) -> str:
+        """Return " (в ответ на <автор>)" if the replied message is in the selection."""
+        if msg.reply_to_message_id is None:
+            return ""
+        target = by_id.get((msg.chat_id, msg.reply_to_message_id))
+        if target is None:
+            return ""
+        return f" (в ответ на {target.username})"
+
     def _format_messages_for_prompt(self, messages: List[MessageModel]) -> str:
         """
         Format messages list into text for prompt.
@@ -816,10 +826,11 @@ class OpenAIClient:
             Formatted messages as string
         """
         sorted_messages = sorted(messages, key=lambda m: m.timestamp)
-        
+        by_id = {(m.chat_id, m.message_id): m for m in sorted_messages}
         message_lines = []
         for msg in sorted_messages:
             timestamp_str = format_datetime(msg.timestamp, self.timezone)
+            reply_str = self._build_reply_suffix(msg, by_id)
             reactions_str = ""
             
             if msg.reactions:
@@ -827,7 +838,7 @@ class OpenAIClient:
                 reactions_str = f" [Реакции: {', '.join(reactions_list)}]"
             
             message_lines.append(
-                f"[{timestamp_str}] {msg.username}: {msg.text}{reactions_str}"
+                f"[{timestamp_str}] {msg.username}{reply_str}: {msg.text}{reactions_str}"
             )
         
         return "\n".join(message_lines)
@@ -1038,10 +1049,12 @@ class OpenAIClient:
         else:
             recent_messages = sorted_messages[-self.inline_context_messages:]
         
+        by_id = {(m.chat_id, m.message_id): m for m in sorted_messages}
         message_lines = []
         for msg in recent_messages:
             timestamp_str = format_datetime(msg.timestamp, self.timezone)
-            message_lines.append(f"[{timestamp_str}] {msg.username}: {msg.text}")
+            reply_str = self._build_reply_suffix(msg, by_id)
+            message_lines.append(f"[{timestamp_str}] {msg.username}{reply_str}: {msg.text}")
         
         return "\n".join(message_lines) if message_lines else "Нет сообщений в контексте"
     
