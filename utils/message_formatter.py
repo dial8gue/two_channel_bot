@@ -407,6 +407,7 @@ class MessageFormatter:
             ('inline_context_messages', 'inline\\_context\\_messages (/ask): *{value}*', False),
             ('reasoning_effort', 'reasoning effort (analyze): `{value}`', False),
             ('inline_reasoning_effort', 'inline reasoning effort (/ask): `{value}`', False),
+            ('openrouter_providers', 'Провайдеры OpenRouter: `{value}`', False),
             ('temperature', 'temperature (analyze): *{value}*', False),
             ('inline_temperature', 'inline\\_temperature (/ask): *{value}*', False),
             ('persona', 'Персона: *{value}*', False),

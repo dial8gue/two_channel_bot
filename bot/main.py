@@ -138,6 +138,7 @@ async def main() -> None:
             reasoning_effort=config.reasoning_effort,
             inline_reasoning_effort=config.inline_reasoning_effort,
             inline_context_messages=config.inline_context_messages,
+            providers=config.openrouter_providers,
         )
         
         # Check if there's a saved model in database and apply it
@@ -193,6 +194,15 @@ async def main() -> None:
                 except (ValueError, TypeError) as e:
                     logger.warning(f"Invalid saved {label}='{saved}' in database: {e}")
         
+        # Saved OpenRouter providers (empty string means "no restriction")
+        saved_providers = await config_repository.get("openrouter_providers")
+        if saved_providers is not None:
+            openai_client.set_providers(saved_providers)
+            logger.info(
+                f"Loaded saved OpenRouter providers from database: "
+                f"{openai_client.get_providers() or 'none'}"
+            )
+
         # Saved persona (custom role and style for system prompts)
         saved_persona = await config_repository.get("persona")
         if saved_persona:

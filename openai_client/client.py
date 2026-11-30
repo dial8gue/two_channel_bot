@@ -3,6 +3,7 @@ OpenAI client for analyzing Telegram messages.
 """
 import base64
 import logging
+import re
 from datetime import datetime
 from typing import Dict, List, Optional
 from openai import AsyncOpenAI, RateLimitError, APIConnectionError
@@ -36,7 +37,7 @@ class OpenAIClientError(Exception):
 class OpenAIClient:
     """Client for interacting with OpenAI API to analyze messages."""
     
-    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4o-mini", classifier_model: str = "deepseek/deepseek-chat", max_tokens: int = 4000, inline_max_tokens: int = 500, timezone: Optional[str] = None, vision_model: str = "google/gemini-2.5-flash", vision_enabled: bool = True, vision_max_tokens: int = 2000, web_search_enabled: bool = False, web_search_engine: str = "exa", web_search_max_results: int = 3, web_search_max_total_results: int = 3, web_search_context_size: str = "low", reasoning_effort: Optional[str] = None, inline_reasoning_effort: Optional[str] = None, inline_context_messages: int = 10, temperature: float = 0.7, inline_temperature: float = 0.8, persona: Optional[str] = None):
+    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4o-mini", classifier_model: str = "deepseek/deepseek-chat", max_tokens: int = 4000, inline_max_tokens: int = 500, timezone: Optional[str] = None, vision_model: str = "google/gemini-2.5-flash", vision_enabled: bool = True, vision_max_tokens: int = 2000, web_search_enabled: bool = False, web_search_engine: str = "exa", web_search_max_results: int = 3, web_search_max_total_results: int = 3, web_search_context_size: str = "low", reasoning_effort: Optional[str] = None, inline_reasoning_effort: Optional[str] = None, inline_context_messages: int = 10, temperature: float = 0.7, inline_temperature: float = 0.8, persona: Optional[str] = None, providers: Optional[list] = None):
         """
         Initialize OpenAI client.
         
@@ -99,6 +100,7 @@ class OpenAIClient:
         self.temperature = self._validate_temperature(temperature, "temperature")
         self.inline_temperature = self._validate_temperature(inline_temperature, "inline_temperature")
         self.persona = self._normalize_persona(persona)
+        self.providers: list = self._normalize_providers(providers)
         logger.info(
             "OpenAI client initialized",
             extra={
@@ -122,6 +124,7 @@ class OpenAIClient:
                 "temperature": self.temperature,
                 "inline_temperature": self.inline_temperature,
                 "custom_persona": self.persona != DEFAULT_PERSONA,
+                "providers": self.providers,
             }
         )
     
@@ -403,6 +406,37 @@ class OpenAIClient:
         """Return current reasoning effort for /ask answers (None = provider default)."""
         return self.inline_reasoning_effort
 
+    @staticmethod
+    def _normalize_providers(value) -> list:
+        """Normalize provider slugs to a list of unique non-empty strings."""
+        if not value:
+            return []
+        if isinstance(value, str):
+            value = re.split(r"[,\s]+", value)
+        result: list = []
+        for item in value:
+            item = str(item).strip()
+            if item and item not in result:
+                result.append(item)
+        return result
+
+    def set_providers(self, value) -> None:
+        """Set OpenRouter providers (used for provider.order and provider.only). Empty = off."""
+        old = self.providers
+        self.providers = self._normalize_providers(value)
+        logger.info("providers changed", extra={"old": old, "new": self.providers})
+
+    def get_providers(self) -> list:
+        """Return the configured OpenRouter providers (empty list = not restricted)."""
+        return list(self.providers)
+
+    def _provider_body(self) -> dict:
+        """Return OpenRouter ``provider`` routing object, or {} when no providers are set."""
+        providers = getattr(self, "providers", None)
+        if not providers or not isinstance(providers, list):
+            return {}
+        return {"provider": {"order": list(providers), "only": list(providers)}}
+
     def _extra_body_kwargs(
         self,
         reasoning_effort: Optional[str],
@@ -420,6 +454,7 @@ class OpenAIClient:
             body["tools"] = [web_tool]
         if reasoning_effort:
             body["reasoning"] = {"effort": reasoning_effort}
+        body.update(self._provider_body())
         return {"extra_body": body} if body else {}
 
     # ------------------------------------------------------------------ #

@@ -3,7 +3,7 @@ Admin service for administrative operations.
 """
 import logging
 from datetime import datetime
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 
 from database.repository import MessageRepository, ConfigRepository, CacheRepository, GroupRepository
 
@@ -31,6 +31,7 @@ class AdminService:
     CONFIG_REASONING_EFFORT = "reasoning_effort"
     CONFIG_INLINE_REASONING_EFFORT = "inline_reasoning_effort"
     CONFIG_TEMPERATURE = "temperature"
+    CONFIG_PROVIDERS = "openrouter_providers"
     CONFIG_INLINE_TEMPERATURE = "inline_temperature"
     CONFIG_PERSONA = "persona"
     CONFIG_INLINE_DEBOUNCE_SECONDS = "inline_debounce_seconds"
@@ -461,6 +462,27 @@ class AdminService:
             logger.error(f"Failed to get OpenAI base URL: {e}", exc_info=True)
             return None
     
+    async def set_providers(self, providers: List[str]) -> None:
+        """Persist OpenRouter providers (comma separated). Empty list clears the override."""
+        try:
+            value = ",".join(providers) if providers else ""
+            await self.config_repository.set(key=self.CONFIG_PROVIDERS, value=value)
+            logger.info("OpenRouter providers updated", extra={"providers": value or "none"})
+        except Exception as e:
+            logger.error(f"Failed to set OpenRouter providers: {e}", exc_info=True)
+            raise
+
+    async def get_providers(self) -> Optional[List[str]]:
+        """Return persisted providers list, or None if no override saved."""
+        try:
+            value = await self.config_repository.get(self.CONFIG_PROVIDERS)
+            if value is None:
+                return None
+            return [v for v in value.split(",") if v]
+        except Exception as e:
+            logger.error(f"Failed to get OpenRouter providers: {e}", exc_info=True)
+            return None
+
     async def _set_positive_int(self, key: str, value: int, label: str) -> None:
         """Helper: validate value is positive int and persist to config."""
         try:
@@ -985,6 +1007,10 @@ class AdminService:
             inline_reasoning_effort = await self.get_inline_reasoning_effort()
             stats['inline_reasoning_effort'] = (
                 inline_reasoning_effort if inline_reasoning_effort else "Default (from env)"
+            )
+            providers = await self.get_providers()
+            stats['openrouter_providers'] = (
+                ", ".join(providers) if providers else ("Не ограничены" if providers is not None else "Default (from env)")
             )
             temperature = await self.get_temperature()
             stats['temperature'] = temperature if temperature is not None else "Default (from env)"

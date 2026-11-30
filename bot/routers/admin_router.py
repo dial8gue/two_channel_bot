@@ -819,6 +819,57 @@ def create_admin_router(config: Config) -> Router:
             )
             await message.answer("❌ Ошибка при изменении API-ключа.")
     
+    @router.message(Command("set_providers"), admin_filter)
+    async def cmd_set_providers(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """
+        Handle /set_providers: OpenRouter providers list, sent as provider.order and provider.only.
+
+        Usage:
+            /set_providers deepinfra, together
+            /set_providers default   - remove the restriction
+        """
+        try:
+            if not message.text or len(message.text.split()) < 2:
+                current = openai_client.get_providers()
+                shown = ", ".join(current) if current else "не ограничены"
+                await message.answer(
+                    f"Провайдеры OpenRouter: `{shown}`\n\n"
+                    "Использование:\n"
+                    "• /set\\_providers <список через запятую> — задать провайдеров "
+                    "(попадут и в `order`, и в `only`)\n"
+                    "• /set\\_providers default — снять ограничение\n\n"
+                    "Пример: `/set_providers deepinfra, together`",
+                    parse_mode=ParseMode.MARKDOWN,
+                )
+                return
+
+            raw = message.text.split(maxsplit=1)[1]
+            providers = Config.parse_providers(raw)
+
+            await admin_service.set_providers(providers)
+            openai_client.set_providers(providers)
+
+            shown = ", ".join(providers) if providers else "не ограничены"
+            await message.answer(
+                f"✅ Провайдеры OpenRouter: `{shown}`",
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            logger.info(
+                "OpenRouter providers updated",
+                extra={"admin_id": message.from_user.id, "providers": providers},
+            )
+        except Exception as e:
+            logger.error(
+                f"Error setting providers: {e}",
+                extra={"admin_id": message.from_user.id if message.from_user else None},
+                exc_info=True,
+            )
+            await message.answer("❌ Ошибка при изменении провайдеров.")
+
     @router.message(Command("set_base_url"), admin_filter)
     async def cmd_set_base_url(
         message: Message,

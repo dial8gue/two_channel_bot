@@ -1,9 +1,10 @@
 """Configuration module for loading and validating environment variables."""
 
 import os
+import re
 import logging
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import List, Optional
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
@@ -84,7 +85,9 @@ class Config:
     # Sampling temperatures: analysis (/analyze) and inline answers (/ask)
     temperature: float = 0.7
     inline_temperature: float = 0.7
-    
+    # OpenRouter provider routing: slugs used for both provider.order and provider.only
+    openrouter_providers: List[str] = field(default_factory=list)
+
     @classmethod
     def from_env(cls) -> "Config":
         """
@@ -151,6 +154,7 @@ class Config:
         inline_context_messages = cls._get_int_env("INLINE_CONTEXT_MESSAGES", default=10)
         temperature = cls._get_temperature_env("TEMPERATURE", default=0.7)
         inline_temperature = cls._get_temperature_env("INLINE_TEMPERATURE", default=0.7)
+        openrouter_providers = cls.parse_providers(os.getenv("OPENROUTER_PROVIDERS"))
         # Validate positive values
         cls._validate_positive("MAX_TOKENS", max_tokens)
         cls._validate_positive("INLINE_CONTEXT_MESSAGES", inline_context_messages)
@@ -229,6 +233,7 @@ class Config:
             inline_context_messages=inline_context_messages,
             temperature=temperature,
             inline_temperature=inline_temperature,
+            openrouter_providers=openrouter_providers,
         )
     
     @staticmethod
@@ -251,6 +256,25 @@ class Config:
                 f"{key} must be empty, 'default' or one of {sorted(valid)}, got: {value}"
             )
         return value
+
+    @staticmethod
+    def parse_providers(raw: Optional[str]) -> List[str]:
+        """
+        Parse a list of OpenRouter provider slugs (comma or whitespace separated).
+        Empty value or "default" -> empty list (no provider routing).
+        Duplicates are removed, order is preserved.
+        """
+        if raw is None:
+            return []
+        value = raw.strip()
+        if not value or value.lower() in ("default", "reset", "none", "-"):
+            return []
+        result: List[str] = []
+        for item in re.split(r"[,\s]+", value):
+            item = item.strip()
+            if item and item not in result:
+                result.append(item)
+        return result
 
     @staticmethod
     def _get_temperature_env(key: str, default: float) -> float:
