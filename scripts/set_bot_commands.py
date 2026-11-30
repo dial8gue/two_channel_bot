@@ -76,6 +76,7 @@ async def set_commands():
             BotCommand(command="set_guest_debounce", description="Антиспам Guest Mode, сек"),
             BotCommand(command="start_collection", description="Запустить сбор сообщений"),
             BotCommand(command="stop_collection", description="Остановить сбор сообщений"),
+            BotCommand(command="clear_sticker_cache", description="Очистить кеш описаний стикеров и GIF"),
             BotCommand(command="toggle_vision", description="Вкл/выкл распознавание изображений"),
             BotCommand(command="toggle_guest", description="Вкл/выкл Guest Mode"),
             BotCommand(command="toggle_web_search", description="Вкл/выкл Web Search (OpenRouter)"),
