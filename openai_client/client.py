@@ -643,80 +643,121 @@ class OpenAIClient:
         except Exception as e:
             logger.debug(f"Failed to log web search usage: {e}")
 
+    # ------------------------------------------------------------------ #
+    # Main-model completion with a retry on empty / cut-off answers      #
+    # ------------------------------------------------------------------ #
+
+    # finish_reason values meaning the answer is missing or cut off:
+    # "length" - max_tokens exhausted (reasoning tokens count against it),
+    # "content_filter" - provider moderation stopped the output.
+    _BAD_FINISH_REASONS = {"length", "content_filter"}
+
+    # A cut-off answer at least this long is still shown to the user;
+    # shorter fragments (a few characters) are treated as no answer.
+    MIN_TRUNCATED_ANSWER_CHARS = 200
+
     @staticmethod
-    def _extract_reasoning_fallback(response) -> Optional[str]:
+    def _response_diagnostics(response) -> str:
         """
-        Try to extract answer text from reasoning fields when content is empty.
-        
-        Some OpenRouter reasoning models (e.g. z-ai/glm-4.7, deepseek-r1) may return
-        200 OK with empty `message.content` while the useful text sits in
-        `message.reasoning` or the last entry of `message.reasoning_details`.
-        
-        Returns the extracted text or None if nothing usable is found.
+        One-line summary of a completion for logs.
+
+        Values go into the message text itself because the log format
+        does not print ``extra`` fields.
         """
         try:
             dump = response.model_dump() if hasattr(response, "model_dump") else {}
-            choices = dump.get("choices") or []
-            if not choices:
-                return None
-            msg = choices[0].get("message") or {}
-            
-            reasoning = msg.get("reasoning")
-            if isinstance(reasoning, str) and reasoning.strip():
-                return reasoning.strip()
-            
-            details = msg.get("reasoning_details")
-            if isinstance(details, list) and details:
-                # Берём последний фрагмент — обычно это итоговый вывод модели
-                for entry in reversed(details):
-                    if not isinstance(entry, dict):
-                        continue
-                    text = entry.get("text") or entry.get("content") or entry.get("summary")
-                    if isinstance(text, str) and text.strip():
-                        return text.strip()
-        except Exception as e:
-            logger.warning(f"Failed to extract reasoning fallback: {e}")
-        return None
-    
-    def _log_empty_response(self, method: str, response) -> None:
-        """
-        Log diagnostic info when API returns empty content.
-        
-        Happens when provider returns 200 OK but content is empty/None.
-        Common causes: unknown model id, provider refusal, content filter,
-        max_tokens hit before any text, OpenRouter routing failure.
-        """
-        try:
-            choice = response.choices[0] if response.choices else None
-            msg = getattr(choice, "message", None) if choice else None
-            finish_reason = getattr(choice, "finish_reason", None) if choice else None
-            refusal = getattr(msg, "refusal", None) if msg else None
-            model_used = getattr(response, "model", None)
-            usage = getattr(response, "usage", None)
-            # OpenRouter-specific error field
-            raw_error = None
-            try:
-                raw = response.model_dump() if hasattr(response, "model_dump") else {}
-                raw_error = raw.get("error")
-            except Exception:
-                raw = {}
-            
-            logger.error(
-                "Empty response content from model API",
-                extra={
-                    "method": method,
-                    "configured_model": self.model,
-                    "model_returned": model_used,
-                    "finish_reason": finish_reason,
-                    "refusal": refusal,
-                    "prompt_tokens": getattr(usage, "prompt_tokens", None),
-                    "completion_tokens": getattr(usage, "completion_tokens", None),
-                    "raw_error": raw_error,
-                    "response_dump": raw,
-                }
+            if not isinstance(dump, dict):
+                dump = {}
+            choices = dump.get("choices") or [{}]
+            choice = choices[0] or {}
+            msg = choice.get("message") or {}
+            usage = dump.get("usage") or {}
+            details = usage.get("completion_tokens_details") or {}
+            content = msg.get("content") or ""
+            reasoning = msg.get("reasoning") or ""
+            return (
+                f"model={dump.get('model')} provider={dump.get('provider')} "
+                f"finish_reason={choice.get('finish_reason')} "
+                f"native_finish_reason={choice.get('native_finish_reason')} "
+                f"refusal={bool(msg.get('refusal'))} "
+                f"content_len={len(content)} reasoning_len={len(reasoning)} "
+                f"prompt_tokens={usage.get('prompt_tokens')} "
+                f"completion_tokens={usage.get('completion_tokens')} "
+                f"reasoning_tokens={details.get('reasoning_tokens')} "
+                f"error={dump.get('error')}"
             )
         except Exception as e:
-            logger.error(f"Failed to log empty response details: {e}", exc_info=True)
+            return f"(diagnostics unavailable: {e})"
+
+    @classmethod
+    def _answer_status(cls, response) -> tuple:
+        """Return (content, finish_reason, is_bad) for the first choice."""
+        choice = response.choices[0] if response.choices else None
+        message = getattr(choice, "message", None) if choice is not None else None
+        content = getattr(message, "content", None) if message is not None else None
+        if not isinstance(content, str):
+            content = None
+        finish_reason = getattr(choice, "finish_reason", None) if choice is not None else None
+        is_bad = not (content and content.strip()) or finish_reason in cls._BAD_FINISH_REASONS
+        return content, finish_reason, is_bad
+
+    @classmethod
+    def _usable_after_failure(cls, content: Optional[str], finish_reason) -> Optional[str]:
+        """Keep a long answer cut by max_tokens; drop empty, filtered or tiny ones."""
+        if (
+            content
+            and finish_reason == "length"
+            and len(content.strip()) >= cls.MIN_TRUNCATED_ANSWER_CHARS
+        ):
+            return content
+        return None
+
+    async def _create_main_completion(self, method: str, request_kwargs: dict) -> tuple:
+        """
+        Call the main model and retry once with reasoning disabled when the
+        answer is empty or cut off (finish_reason "length" / "content_filter").
+
+        Reasoning text is never used as an answer: it is the model's draft
+        and must not reach the chat.
+
+        Returns:
+            (response, content). ``content`` is None when no usable answer
+            was produced; ``response`` is the last response received.
+        """
+        response = await self.client.chat.completions.create(**request_kwargs)
+        content, finish_reason, is_bad = self._answer_status(response)
+        logger.info(f"{method} response: {self._response_diagnostics(response)}")
+        if not is_bad:
+            return response, content
+
+        if self.reasoning_effort == "none":
+            # Reasoning is already off, a retry would send the same request.
+            logger.error(
+                f"{method}: empty or cut-off answer (finish_reason={finish_reason}), "
+                "reasoning already disabled, not retrying"
+            )
+            return response, self._usable_after_failure(content, finish_reason)
+
+        logger.warning(
+            f"{method}: empty or cut-off answer (finish_reason={finish_reason}), "
+            "retrying with reasoning disabled"
+        )
+        retry_kwargs = dict(request_kwargs)
+        extra_body = dict(retry_kwargs.get("extra_body") or {})
+        extra_body["reasoning"] = {"effort": "none"}
+        retry_kwargs["extra_body"] = extra_body
+
+        retry = await self.client.chat.completions.create(**retry_kwargs)
+        retry_content, retry_finish, retry_bad = self._answer_status(retry)
+        logger.info(f"{method} retry response: {self._response_diagnostics(retry)}")
+        if not retry_bad:
+            return retry, retry_content
+
+        logger.error(
+            f"{method}: retry also returned empty or cut-off answer "
+            f"(finish_reason={retry_finish})"
+        )
+        return retry, self._usable_after_failure(retry_content, retry_finish)
     
     async def analyze_messages(
         self,
@@ -754,7 +795,7 @@ class OpenAIClient:
                 }
             )
             
-            response = await self.client.chat.completions.create(
+            response, analysis = await self._create_main_completion("analyze_messages", dict(
                 model=self.model,
                 messages=[
                     {"role": "system", "content": build_analysis_system_prompt(self.persona)},
@@ -763,9 +804,7 @@ class OpenAIClient:
                 max_tokens=self.max_tokens,
                 temperature=self.temperature,
                 **self._extra_body_kwargs()
-            )
-            
-            analysis = response.choices[0].message.content
+            ))
             
             # Post-process: escape underscores in @username mentions
             if analysis:
@@ -945,7 +984,7 @@ class OpenAIClient:
                 }
             )
             
-            response = await self.client.chat.completions.create(
+            response, answer = await self._create_main_completion("answer_question", dict(
                 model=self.model,
                 messages=[
                     {"role": "system", "content": build_question_with_context_system_prompt(self.persona)},
@@ -954,9 +993,7 @@ class OpenAIClient:
                 max_tokens=self.inline_max_tokens,
                 temperature=self.inline_temperature,
                 **self._extra_body_kwargs()
-            )
-            
-            answer = response.choices[0].message.content
+            ))
             
             # Post-process: escape underscores in @username mentions
             if answer:
@@ -971,16 +1008,6 @@ class OpenAIClient:
                     "model_used": getattr(response, "model", self.model),
                 }
             )
-            
-            if not answer:
-                self._log_empty_response("answer_question", response)
-                answer = self._extract_reasoning_fallback(response)
-                if answer:
-                    logger.warning(
-                        "Recovered answer from reasoning fallback",
-                        extra={"method": "answer_question", "recovered_length": len(answer)},
-                    )
-                    answer = MessageFormatter.escape_usernames_markdown(answer)
             
             return answer or "Что-то пошло не так! Господи помилуй."
             
@@ -1114,9 +1141,9 @@ class OpenAIClient:
                 self._extra_body_kwargs(self._build_web_search_tool())
             )
             
-            response = await self.client.chat.completions.create(**request_kwargs)
-            
-            answer = response.choices[0].message.content
+            response, answer = await self._create_main_completion(
+                "answer_question_simple", request_kwargs
+            )
             
             logger.info(
                 "Simple question answer received",
@@ -1127,15 +1154,6 @@ class OpenAIClient:
                     "model_used": getattr(response, "model", self.model),
                 }
             )
-            
-            if not answer:
-                self._log_empty_response("answer_question_simple", response)
-                answer = self._extract_reasoning_fallback(response)
-                if answer:
-                    logger.warning(
-                        "Recovered answer from reasoning fallback",
-                        extra={"method": "answer_question_simple", "recovered_length": len(answer)},
-                    )
             
             # Append "Источники" block if web search produced citations.
             if self.web_search_enabled and answer:
