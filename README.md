@@ -166,7 +166,8 @@ python -m bot.main
 | `OPENAI_MODEL` | Модель для анализа и ответов | `gpt-4o-mini` |
 | `CLASSIFIER_MODEL` | Модель для классификации вопросов (CHAT/GENERAL) | `deepseek/deepseek-v3.2` |
 | `MAX_TOKENS` | Максимальное количество токенов для анализа | `4000` |
-| `REASONING_EFFORT` | Уровень рассуждений основной модели (OpenRouter `reasoning.effort`): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Пусто или `default` — параметр не передаётся вообще | пусто |
+| `REASONING_EFFORT` | Уровень рассуждений основной модели при анализе (OpenRouter `reasoning.effort`): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Пусто или `default` — параметр не передаётся вообще | пусто |
+| `INLINE_REASONING_EFFORT` | Уровень рассуждений для ответов на вопросы (/ask). Те же значения; пусто — берётся значение `REASONING_EFFORT` | пусто |
 
 ### База данных
 
@@ -265,7 +266,8 @@ python -m bot.main
 | `/set_storage <hours>` | Личный чат | Установить период хранения сообщений | `/set_storage 168` |
 | `/set_analysis <hours>` | Личный чат | Установить период анализа по умолчанию | `/set_analysis 24` |
 | `/set_model <model>` | Личный чат | Установить модель OpenAI | `/set_model gpt-4o` |
-| `/set_reasoning <value>` | Личный чат | Уровень рассуждений модели (`none`/`low`/`high`/..., `default` - не передавать параметр) | `/set_reasoning none` |
+| `/set_reasoning <value>` | Личный чат | Уровень рассуждений модели для анализа (`none`/`low`/`high`/..., `default` - не передавать параметр) | `/set_reasoning high` |
+| `/set_inline_reasoning <value>` | Личный чат | Уровень рассуждений модели для ответов на вопросы (те же значения) | `/set_inline_reasoning none` |
 | `/set_temperature <0-2>` | Личный чат | Температура генерации для анализа | `/set_temperature 0.9` |
 | `/set_inline_temperature <0-2>` | Личный чат | Температура генерации для ответов на вопросы | `/set_inline_temperature 1.1` |
 | `/persona` | Личный чат | Показать текущую персону бота (роль и стиль) | `/persona` |

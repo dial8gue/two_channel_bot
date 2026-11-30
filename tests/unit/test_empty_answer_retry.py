@@ -100,14 +100,14 @@ class TestEmptyAnswerRetry:
         assert await _ask(client) == long_text
 
     async def test_no_retry_when_reasoning_already_none(self):
-        client = _client(_response(None, "length"), reasoning_effort="none")
+        client = _client(_response(None, "length"), inline_reasoning_effort="none")
         assert await _ask(client) == PLACEHOLDER
         assert client.client.chat.completions.create.await_count == 1
 
     async def test_retry_keeps_web_search_tool(self):
         client = _client(
             _response(None, "length"), _response("ответ"),
-            reasoning_effort="high", web_search_enabled=True,
+            inline_reasoning_effort="high", web_search_enabled=True,
         )
         assert (await client.answer_question_simple("вопрос")).startswith("ответ")
         calls = client.client.chat.completions.create.await_args_list
@@ -115,6 +115,23 @@ class TestEmptyAnswerRetry:
         body = calls[1].kwargs["extra_body"]
         assert body["reasoning"] == {"effort": "none"}
         assert body["tools"][0]["type"] == "openrouter:web_search"
+
+    async def test_retry_decision_uses_effort_of_request(self):
+        # analysis reasoning is "none" but /ask is not, so /ask still retries
+        client = _client(
+            _response(None, "length"), _response("ответ"),
+            reasoning_effort="none", inline_reasoning_effort="high",
+        )
+        assert await _ask(client) == "ответ"
+        assert client.client.chat.completions.create.await_count == 2
+
+    async def test_analysis_not_retried_when_its_effort_none(self):
+        client = _client(
+            _response(None, "length"),
+            reasoning_effort="none", inline_reasoning_effort="high",
+        )
+        await client.analyze_messages([_message()])
+        assert client.client.chat.completions.create.await_count == 1
 
     async def test_analysis_retried(self):
         client = _client(_response(None, "length"), _response("анализ"))

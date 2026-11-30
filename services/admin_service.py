@@ -29,6 +29,7 @@ class AdminService:
     CONFIG_VISION_MAX_TOKENS = "vision_max_tokens"
     CONFIG_INLINE_CONTEXT_MESSAGES = "inline_context_messages"
     CONFIG_REASONING_EFFORT = "reasoning_effort"
+    CONFIG_INLINE_REASONING_EFFORT = "inline_reasoning_effort"
     CONFIG_TEMPERATURE = "temperature"
     CONFIG_INLINE_TEMPERATURE = "inline_temperature"
     CONFIG_PERSONA = "persona"
@@ -519,30 +520,50 @@ class AdminService:
         """Return persisted INLINE_CONTEXT_MESSAGES override, or None if not set."""
         return await self._get_optional_int(self.CONFIG_INLINE_CONTEXT_MESSAGES)
 
-    async def set_reasoning_effort(self, value: Optional[str]) -> None:
+    async def _set_reasoning(self, key: str, value: Optional[str]) -> None:
         """
-        Persist reasoning effort override.
+        Persist a reasoning effort override under ``key``.
 
         ``None`` is stored as the literal "default" ("do not send the parameter"),
-        so it can override a REASONING_EFFORT value coming from the environment.
+        so it can override a value coming from the environment.
         Validation is delegated to OpenAIClient.
         """
         try:
             stored = value.strip().lower() if value and value.strip() else "default"
-            await self.config_repository.set(key=self.CONFIG_REASONING_EFFORT, value=stored)
-            logger.info("Reasoning effort updated", extra={"reasoning_effort": stored})
+            await self.config_repository.set(key=key, value=stored)
+            logger.info("Reasoning effort updated", extra={"key": key, "value": stored})
         except Exception as e:
-            logger.error(f"Failed to set reasoning effort: {e}", extra={"value": value}, exc_info=True)
+            logger.error(
+                f"Failed to set reasoning effort: {e}",
+                extra={"key": key, "value": value},
+                exc_info=True,
+            )
             raise
 
-    async def get_reasoning_effort(self) -> Optional[str]:
+    async def _get_reasoning(self, key: str) -> Optional[str]:
         """Return persisted reasoning effort override ("default" included), or None if unset."""
         try:
-            value = await self.config_repository.get(self.CONFIG_REASONING_EFFORT)
+            value = await self.config_repository.get(key)
             return value if value else None
         except Exception as e:
-            logger.error(f"Failed to get reasoning effort: {e}", exc_info=True)
+            logger.error(f"Failed to get reasoning effort: {e}", extra={"key": key}, exc_info=True)
             return None
+
+    async def set_reasoning_effort(self, value: Optional[str]) -> None:
+        """Persist reasoning effort override for analysis."""
+        await self._set_reasoning(self.CONFIG_REASONING_EFFORT, value)
+
+    async def get_reasoning_effort(self) -> Optional[str]:
+        """Return persisted reasoning effort for analysis, or None if unset."""
+        return await self._get_reasoning(self.CONFIG_REASONING_EFFORT)
+
+    async def set_inline_reasoning_effort(self, value: Optional[str]) -> None:
+        """Persist reasoning effort override for /ask answers."""
+        await self._set_reasoning(self.CONFIG_INLINE_REASONING_EFFORT, value)
+
+    async def get_inline_reasoning_effort(self) -> Optional[str]:
+        """Return persisted reasoning effort for /ask answers, or None if unset."""
+        return await self._get_reasoning(self.CONFIG_INLINE_REASONING_EFFORT)
 
     async def _set_temperature(self, key: str, value: float, label: str) -> None:
         """Helper: validate temperature is within 0.0 - 2.0 and persist to config."""
@@ -961,6 +982,10 @@ class AdminService:
             stats['inline_context_messages'] = inline_context_messages if inline_context_messages is not None else "Default (from env)"
             reasoning_effort = await self.get_reasoning_effort()
             stats['reasoning_effort'] = reasoning_effort if reasoning_effort else "Default (from env)"
+            inline_reasoning_effort = await self.get_inline_reasoning_effort()
+            stats['inline_reasoning_effort'] = (
+                inline_reasoning_effort if inline_reasoning_effort else "Default (from env)"
+            )
             temperature = await self.get_temperature()
             stats['temperature'] = temperature if temperature is not None else "Default (from env)"
             inline_temperature = await self.get_inline_temperature()

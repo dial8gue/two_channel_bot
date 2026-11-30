@@ -133,6 +133,7 @@ async def main() -> None:
             web_search_max_total_results=config.web_search_max_total_results,
             web_search_context_size=config.web_search_context_size,
             reasoning_effort=config.reasoning_effort,
+            inline_reasoning_effort=config.inline_reasoning_effort,
             inline_context_messages=config.inline_context_messages,
         )
         
@@ -209,6 +210,20 @@ async def main() -> None:
                 )
             except ValueError as e:
                 logger.warning(f"Invalid saved reasoning_effort='{saved_reasoning}': {e}")
+        
+        # Saved reasoning effort for /ask answers (same "default" convention)
+        saved_inline_reasoning = await config_repository.get("inline_reasoning_effort")
+        if saved_inline_reasoning is not None:
+            try:
+                openai_client.set_inline_reasoning_effort(saved_inline_reasoning)
+                logger.info(
+                    f"Loaded saved inline_reasoning_effort from database: "
+                    f"{openai_client.get_inline_reasoning_effort() or 'default'}"
+                )
+            except ValueError as e:
+                logger.warning(
+                    f"Invalid saved inline_reasoning_effort='{saved_inline_reasoning}': {e}"
+                )
         # Check if there's a saved classifier model in database and apply it
         saved_classifier = await config_repository.get("classifier_model")
         if saved_classifier:

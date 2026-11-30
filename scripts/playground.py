@@ -279,7 +279,9 @@ class Settings:
             web_search_max_results=int(os.getenv("WEB_SEARCH_MAX_RESULTS", "3")),
             web_search_max_total_results=int(os.getenv("WEB_SEARCH_MAX_TOTAL_RESULTS", "3")),
             web_search_context_size=os.getenv("WEB_SEARCH_CONTEXT_SIZE", "low"),
+            # Одна настройка для анализа и /ask: в playground режимы запускаются по отдельности
             reasoning_effort=reasoning_effort or self.reasoning_effort,
+            inline_reasoning_effort=reasoning_effort or self.reasoning_effort,
         )
 
 

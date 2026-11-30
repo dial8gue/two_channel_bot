@@ -57,14 +57,14 @@ class TestReasoningEffortClient:
         assert kwargs["extra_body"] == {"reasoning": {"effort": "none"}}
 
     async def test_sent_in_answer_with_context(self):
-        client = _make_client(reasoning_effort="low")
+        client = _make_client(inline_reasoning_effort="low")
         # reply_context set -> classifier is skipped, context prompt is used
         await client.answer_question("вопрос", [_message()], reply_context="@u: текст")
         kwargs = client.client.chat.completions.create.call_args.kwargs
         assert kwargs["extra_body"] == {"reasoning": {"effort": "low"}}
 
     async def test_merged_with_web_search_tool(self):
-        client = _make_client(reasoning_effort="high", web_search_enabled=True)
+        client = _make_client(inline_reasoning_effort="high", web_search_enabled=True)
         await client.answer_question_simple("вопрос")
         body = client.client.chat.completions.create.call_args.kwargs["extra_body"]
         assert body["reasoning"] == {"effort": "high"}
@@ -86,6 +86,47 @@ class TestReasoningEffortClient:
         with pytest.raises(ValueError):
             client.set_reasoning_effort("turbo")
         assert client.get_reasoning_effort() is None
+        with pytest.raises(ValueError):
+            client.set_inline_reasoning_effort("turbo")
+        assert client.get_inline_reasoning_effort() is None
+
+
+@pytest.mark.unit
+class TestSeparateReasoningEfforts:
+    """Analysis and /ask answers use their own reasoning effort."""
+
+    async def test_analysis_uses_analysis_effort(self):
+        client = _make_client(reasoning_effort="high", inline_reasoning_effort="none")
+        await client.analyze_messages([_message()])
+        kwargs = client.client.chat.completions.create.call_args.kwargs
+        assert kwargs["extra_body"] == {"reasoning": {"effort": "high"}}
+
+    async def test_answer_with_context_uses_inline_effort(self):
+        client = _make_client(reasoning_effort="high", inline_reasoning_effort="none")
+        await client.answer_question("вопрос", [_message()], reply_context="@u: текст")
+        kwargs = client.client.chat.completions.create.call_args.kwargs
+        assert kwargs["extra_body"] == {"reasoning": {"effort": "none"}}
+
+    async def test_simple_answer_uses_inline_effort(self):
+        client = _make_client(reasoning_effort="high", inline_reasoning_effort="low")
+        await client.answer_question_simple("вопрос")
+        kwargs = client.client.chat.completions.create.call_args.kwargs
+        assert kwargs["extra_body"] == {"reasoning": {"effort": "low"}}
+
+    async def test_inline_default_not_sent_while_analysis_set(self):
+        client = _make_client(reasoning_effort="high")
+        await client.answer_question_simple("вопрос")
+        assert "extra_body" not in client.client.chat.completions.create.call_args.kwargs
+
+    async def test_setters_are_independent(self):
+        client = _make_client()
+        client.set_inline_reasoning_effort("none")
+        client.set_reasoning_effort("xhigh")
+        assert client.get_inline_reasoning_effort() == "none"
+        assert client.get_reasoning_effort() == "xhigh"
+        client.set_inline_reasoning_effort("default")
+        assert client.get_inline_reasoning_effort() is None
+        assert client.get_reasoning_effort() == "xhigh"
 
 
 @pytest.mark.unit
@@ -232,6 +273,28 @@ class TestConfigNewSettings:
     def test_invalid_reasoning_effort_raises(self):
         with pytest.raises(ValueError):
             self._load({"REASONING_EFFORT": "turbo"})
+
+    def test_inline_reasoning_defaults_to_none(self):
+        assert self._load({}).inline_reasoning_effort is None
+
+    @pytest.mark.parametrize("raw", [None, "", "  "])
+    def test_inline_reasoning_inherits_when_unset(self, raw):
+        env = {"REASONING_EFFORT": "high"}
+        if raw is not None:
+            env["INLINE_REASONING_EFFORT"] = raw
+        assert self._load(env).inline_reasoning_effort == "high"
+
+    @pytest.mark.parametrize("raw,expected", [
+        ("none", "none"), (" Low ", "low"), ("default", None),
+    ])
+    def test_inline_reasoning_own_value(self, raw, expected):
+        config = self._load({"REASONING_EFFORT": "high", "INLINE_REASONING_EFFORT": raw})
+        assert config.inline_reasoning_effort == expected
+        assert config.reasoning_effort == "high"
+
+    def test_invalid_inline_reasoning_raises(self):
+        with pytest.raises(ValueError, match="INLINE_REASONING_EFFORT"):
+            self._load({"INLINE_REASONING_EFFORT": "turbo"})
 
     def test_context_messages(self):
         assert self._load({"INLINE_CONTEXT_MESSAGES": "15"}).inline_context_messages == 15

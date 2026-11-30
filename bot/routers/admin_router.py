@@ -1050,25 +1050,28 @@ def create_admin_router(config: Config) -> Router:
             ),
         )
 
-    @router.message(Command("set_reasoning"), admin_filter)
-    async def cmd_set_reasoning(
+    async def _handle_reasoning_setting(
         message: Message,
-        admin_service: AdminService,
-        openai_client: OpenAIClient,
+        value_name: str,
+        command_escaped: str,
+        target_label: str,
+        getter,
+        setter,
+        persist,
     ):
         """
-        Set reasoning.effort for the main model.
+        Shared handler for /set_reasoning and /set_inline_reasoning.
 
         `default` means the parameter is not sent to the API at all.
         """
         try:
             parts = (message.text or "").split()
             if len(parts) < 2:
-                current = openai_client.get_reasoning_effort()
+                current = getter()
                 shown = current if current else "default (не передаётся)"
                 await message.answer(
-                    f"Текущий reasoning effort: `{shown}`\n\n"
-                    "Использование: /set\\_reasoning <значение>\n\n"
+                    f"Текущий reasoning effort для {target_label}: `{shown}`\n\n"
+                    f"Использование: /{command_escaped} <значение>\n\n"
                     "Допустимые значения:\n"
                     "• `default` — параметр не передаётся вообще\n"
                     "• `none` — отключить рассуждения\n"
@@ -1079,28 +1082,62 @@ def create_admin_router(config: Config) -> Router:
                 )
                 return
             try:
-                openai_client.set_reasoning_effort(parts[1])
+                setter(parts[1])
             except ValueError as ve:
                 await message.answer(f"❌ {ve}")
                 return
-            effective = openai_client.get_reasoning_effort()
-            await admin_service.set_reasoning_effort(effective)
+            effective = getter()
+            await persist(effective)
             shown = effective if effective else "default (не передаётся)"
             await message.answer(
-                f"✅ reasoning effort: `{shown}`",
+                f"✅ reasoning effort для {target_label}: `{shown}`",
                 parse_mode=ParseMode.MARKDOWN,
             )
             logger.info(
-                "reasoning_effort updated",
+                f"{value_name} updated",
                 extra={"admin_id": message.from_user.id, "value": effective},
             )
         except Exception as e:
             logger.error(
-                f"Error setting reasoning_effort: {e}",
+                f"Error setting {value_name}: {e}",
                 extra={"admin_id": message.from_user.id if message.from_user else None},
                 exc_info=True,
             )
             await message.answer("❌ Ошибка при изменении reasoning effort.")
+
+    @router.message(Command("set_reasoning"), admin_filter)
+    async def cmd_set_reasoning(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """Set reasoning.effort for analysis requests."""
+        await _handle_reasoning_setting(
+            message,
+            value_name="reasoning_effort",
+            command_escaped="set\\_reasoning",
+            target_label="анализа",
+            getter=openai_client.get_reasoning_effort,
+            setter=openai_client.set_reasoning_effort,
+            persist=admin_service.set_reasoning_effort,
+        )
+
+    @router.message(Command("set_inline_reasoning"), admin_filter)
+    async def cmd_set_inline_reasoning(
+        message: Message,
+        admin_service: AdminService,
+        openai_client: OpenAIClient,
+    ):
+        """Set reasoning.effort for /ask answers."""
+        await _handle_reasoning_setting(
+            message,
+            value_name="inline_reasoning_effort",
+            command_escaped="set\\_inline\\_reasoning",
+            target_label="ответов /ask",
+            getter=openai_client.get_inline_reasoning_effort,
+            setter=openai_client.set_inline_reasoning_effort,
+            persist=admin_service.set_inline_reasoning_effort,
+        )
 
     async def _handle_float_setting(
         message: Message,

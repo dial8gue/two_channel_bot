@@ -77,6 +77,8 @@ class Config:
     web_search_context_size: str  # low | medium | high
     # Reasoning control (OpenRouter ``reasoning.effort``); None = parameter is not sent
     reasoning_effort: Optional[str] = None
+    # Reasoning effort for /ask answers; same semantics as reasoning_effort
+    inline_reasoning_effort: Optional[str] = None
     # Chat messages before/after the quote (or last N) used as context for answers
     inline_context_messages: int = 10
     # Sampling temperatures: analysis (/analyze) and inline answers (/ask)
@@ -139,16 +141,13 @@ class Config:
         web_search_context_size = os.getenv("WEB_SEARCH_CONTEXT_SIZE", "low").strip().lower()
         
         # Reasoning effort: empty / "default" means "do not send the parameter"
-        reasoning_effort = os.getenv("REASONING_EFFORT", "").strip().lower() or None
-        if reasoning_effort == "default":
-            reasoning_effort = None
-        # Keep in sync with OpenAIClient._VALID_REASONING_EFFORTS
-        valid_reasoning_efforts = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-        if reasoning_effort is not None and reasoning_effort not in valid_reasoning_efforts:
-            raise ValueError(
-                f"REASONING_EFFORT must be empty, 'default' or one of "
-                f"{sorted(valid_reasoning_efforts)}, got: {reasoning_effort}"
-            )
+        reasoning_effort = cls._get_reasoning_effort_env("REASONING_EFFORT")
+        # Inline (/ask) effort: unset or empty inherits REASONING_EFFORT,
+        # so existing setups keep one value for both request types
+        if os.getenv("INLINE_REASONING_EFFORT", "").strip():
+            inline_reasoning_effort = cls._get_reasoning_effort_env("INLINE_REASONING_EFFORT")
+        else:
+            inline_reasoning_effort = reasoning_effort
         inline_context_messages = cls._get_int_env("INLINE_CONTEXT_MESSAGES", default=10)
         temperature = cls._get_temperature_env("TEMPERATURE", default=0.7)
         inline_temperature = cls._get_temperature_env("INLINE_TEMPERATURE", default=0.7)
@@ -226,11 +225,33 @@ class Config:
             web_search_max_total_results=web_search_max_total_results,
             web_search_context_size=web_search_context_size,
             reasoning_effort=reasoning_effort,
+            inline_reasoning_effort=inline_reasoning_effort,
             inline_context_messages=inline_context_messages,
             temperature=temperature,
             inline_temperature=inline_temperature,
         )
     
+    @staticmethod
+    def _get_reasoning_effort_env(key: str) -> Optional[str]:
+        """
+        Get reasoning effort from environment.
+
+        Empty value or "default" -> None (the parameter is not sent).
+
+        Raises:
+            ValueError: If the value is not a known effort level
+        """
+        value = os.getenv(key, "").strip().lower() or None
+        if value == "default":
+            return None
+        # Keep in sync with OpenAIClient._VALID_REASONING_EFFORTS
+        valid = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+        if value is not None and value not in valid:
+            raise ValueError(
+                f"{key} must be empty, 'default' or one of {sorted(valid)}, got: {value}"
+            )
+        return value
+
     @staticmethod
     def _get_temperature_env(key: str, default: float) -> float:
         """

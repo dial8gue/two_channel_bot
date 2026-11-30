@@ -35,7 +35,7 @@ class OpenAIClientError(Exception):
 class OpenAIClient:
     """Client for interacting with OpenAI API to analyze messages."""
     
-    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4o-mini", classifier_model: str = "deepseek/deepseek-chat", max_tokens: int = 4000, inline_max_tokens: int = 500, timezone: Optional[str] = None, vision_model: str = "google/gemini-2.5-flash", vision_enabled: bool = True, vision_max_tokens: int = 2000, web_search_enabled: bool = False, web_search_engine: str = "exa", web_search_max_results: int = 3, web_search_max_total_results: int = 3, web_search_context_size: str = "low", reasoning_effort: Optional[str] = None, inline_context_messages: int = 10, temperature: float = 0.7, inline_temperature: float = 0.8, persona: Optional[str] = None):
+    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4o-mini", classifier_model: str = "deepseek/deepseek-chat", max_tokens: int = 4000, inline_max_tokens: int = 500, timezone: Optional[str] = None, vision_model: str = "google/gemini-2.5-flash", vision_enabled: bool = True, vision_max_tokens: int = 2000, web_search_enabled: bool = False, web_search_engine: str = "exa", web_search_max_results: int = 3, web_search_max_total_results: int = 3, web_search_context_size: str = "low", reasoning_effort: Optional[str] = None, inline_reasoning_effort: Optional[str] = None, inline_context_messages: int = 10, temperature: float = 0.7, inline_temperature: float = 0.8, persona: Optional[str] = None):
         """
         Initialize OpenAI client.
         
@@ -55,8 +55,10 @@ class OpenAIClient:
             web_search_max_results: Max results per single search call
             web_search_max_total_results: Max total results across all search calls in a request
             web_search_context_size: Context size per result: low | medium | high
-            reasoning_effort: Optional OpenRouter ``reasoning.effort`` for the main model
+            reasoning_effort: Optional OpenRouter ``reasoning.effort`` for analysis requests
                 (none | minimal | low | medium | high | xhigh | max). None = provider default.
+            inline_reasoning_effort: Same as reasoning_effort, for /ask answers.
+                None = provider default.
             inline_context_messages: How many chat messages before and after the quoted
                 message (or the last N without a quote) are used as context for answers
             temperature: Sampling temperature for analysis requests (0.0 - 2.0)
@@ -86,6 +88,7 @@ class OpenAIClient:
         self.web_search_max_total_results = int(web_search_max_total_results)
         self.web_search_context_size = web_search_context_size
         self.reasoning_effort = self._normalize_reasoning_effort(reasoning_effort)
+        self.inline_reasoning_effort = self._normalize_reasoning_effort(inline_reasoning_effort)
         if inline_context_messages <= 0:
             raise ValueError("inline_context_messages must be positive")
         self.inline_context_messages = int(inline_context_messages)
@@ -110,6 +113,7 @@ class OpenAIClient:
                 "web_search_max_total_results": self.web_search_max_total_results,
                 "web_search_context_size": web_search_context_size,
                 "reasoning_effort": self.reasoning_effort,
+                "inline_reasoning_effort": self.inline_reasoning_effort,
                 "inline_context_messages": self.inline_context_messages,
                 "temperature": self.temperature,
                 "inline_temperature": self.inline_temperature,
@@ -370,7 +374,7 @@ class OpenAIClient:
         return value
 
     def set_reasoning_effort(self, value: Optional[str]) -> None:
-        """Change reasoning effort for the main model. None/"" resets to provider default."""
+        """Change reasoning effort for analysis. None/"" resets to provider default."""
         old = self.reasoning_effort
         self.reasoning_effort = self._normalize_reasoning_effort(value)
         logger.info(
@@ -379,10 +383,27 @@ class OpenAIClient:
         )
 
     def get_reasoning_effort(self) -> Optional[str]:
-        """Return current reasoning effort (None = provider default)."""
+        """Return current reasoning effort for analysis (None = provider default)."""
         return self.reasoning_effort
 
-    def _extra_body_kwargs(self, web_tool: Optional[dict] = None) -> dict:
+    def set_inline_reasoning_effort(self, value: Optional[str]) -> None:
+        """Change reasoning effort for /ask answers. None/"" resets to provider default."""
+        old = self.inline_reasoning_effort
+        self.inline_reasoning_effort = self._normalize_reasoning_effort(value)
+        logger.info(
+            "inline_reasoning_effort changed",
+            extra={"old": old, "new": self.inline_reasoning_effort},
+        )
+
+    def get_inline_reasoning_effort(self) -> Optional[str]:
+        """Return current reasoning effort for /ask answers (None = provider default)."""
+        return self.inline_reasoning_effort
+
+    def _extra_body_kwargs(
+        self,
+        reasoning_effort: Optional[str],
+        web_tool: Optional[dict] = None,
+    ) -> dict:
         """
         Build ``extra_body`` kwargs for chat.completions.create.
 
@@ -393,8 +414,8 @@ class OpenAIClient:
         body: dict = {}
         if web_tool is not None:
             body["tools"] = [web_tool]
-        if self.reasoning_effort:
-            body["reasoning"] = {"effort": self.reasoning_effort}
+        if reasoning_effort:
+            body["reasoning"] = {"effort": reasoning_effort}
         return {"extra_body": body} if body else {}
 
     # ------------------------------------------------------------------ #
@@ -712,13 +733,21 @@ class OpenAIClient:
             return content
         return None
 
-    async def _create_main_completion(self, method: str, request_kwargs: dict) -> tuple:
+    async def _create_main_completion(
+        self,
+        method: str,
+        request_kwargs: dict,
+        reasoning_effort: Optional[str],
+    ) -> tuple:
         """
         Call the main model and retry once with reasoning disabled when the
         answer is empty or cut off (finish_reason "length" / "content_filter").
 
         Reasoning text is never used as an answer: it is the model's draft
         and must not reach the chat.
+
+        ``reasoning_effort`` is the effort the request was built with; when it
+        is already "none" a retry would be identical and is skipped.
 
         Returns:
             (response, content). ``content`` is None when no usable answer
@@ -730,7 +759,7 @@ class OpenAIClient:
         if not is_bad:
             return response, content
 
-        if self.reasoning_effort == "none":
+        if reasoning_effort == "none":
             # Reasoning is already off, a retry would send the same request.
             logger.error(
                 f"{method}: empty or cut-off answer (finish_reason={finish_reason}), "
@@ -803,8 +832,8 @@ class OpenAIClient:
                 ],
                 max_tokens=self.max_tokens,
                 temperature=self.temperature,
-                **self._extra_body_kwargs()
-            ))
+                **self._extra_body_kwargs(self.reasoning_effort)
+            ), self.reasoning_effort)
             
             # Post-process: escape underscores in @username mentions
             if analysis:
@@ -992,8 +1021,8 @@ class OpenAIClient:
                 ],
                 max_tokens=self.inline_max_tokens,
                 temperature=self.inline_temperature,
-                **self._extra_body_kwargs()
-            ))
+                **self._extra_body_kwargs(self.inline_reasoning_effort)
+            ), self.inline_reasoning_effort)
             
             # Post-process: escape underscores in @username mentions
             if answer:
@@ -1138,11 +1167,13 @@ class OpenAIClient:
                 "temperature": self.inline_temperature,
             }
             request_kwargs.update(
-                self._extra_body_kwargs(self._build_web_search_tool())
+                self._extra_body_kwargs(
+                    self.inline_reasoning_effort, self._build_web_search_tool()
+                )
             )
             
             response, answer = await self._create_main_completion(
-                "answer_question_simple", request_kwargs
+                "answer_question_simple", request_kwargs, self.inline_reasoning_effort
             )
             
             logger.info(
