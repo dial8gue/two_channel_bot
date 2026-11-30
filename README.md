@@ -193,7 +193,7 @@ python -m bot.main
 | `INLINE_MAX_TOKENS` | Максимальное количество токенов для ответов на вопросы | `500` |
 | `TEMPERATURE` | Температура генерации для анализа (0.0-2.0). Выше - смелее и разнообразнее | `0.7` |
 | `INLINE_TEMPERATURE` | Температура генерации для ответов на вопросы (0.0-2.0) | `0.7` |
-| `OPENROUTER_PROVIDERS` | Провайдеры OpenRouter через запятую; попадают в `provider.order` и `provider.only` | пусто |
+| `OPENROUTER_PROVIDERS` | Провайдеры OpenRouter через запятую; передаются в `provider.only` | пусто |
 | `INLINE_CONTEXT_MESSAGES` | Контекст для ответов на вопросы: сколько сообщений брать до и после цитируемого (без цитаты - последние N) | `10` |
 
 ### Сбор сообщений
@@ -271,7 +271,7 @@ python -m bot.main
 | `/set_inline_reasoning <value>` | Личный чат | Уровень рассуждений модели для ответов на вопросы (те же значения) | `/set_inline_reasoning none` |
 | `/set_temperature <0-2>` | Личный чат | Температура генерации для анализа | `/set_temperature 0.9` |
 | `/set_inline_temperature <0-2>` | Личный чат | Температура генерации для ответов на вопросы | `/set_inline_temperature 1.1` |
-| `/set_providers <список>` | Личный чат | Провайдеры OpenRouter (order и only), `default` снимает ограничение | `/set_providers deepinfra, together` |
+| `/set_providers <список>` | Личный чат | Провайдеры OpenRouter (only), `default` снимает ограничение | `/set_providers deepinfra, together` |
 | `/persona` | Личный чат | Показать текущую персону бота (роль и стиль) | `/persona` |
 | `/set_persona <текст>` | Личный чат | Задать персону бота (до 2000 символов, можно многострочно). Применяется сразу и хранится в БД | `/set_persona Ты - желчный дед...` |
 | `/reset_persona` | Личный чат | Вернуть стандартную персону | `/reset_persona` |

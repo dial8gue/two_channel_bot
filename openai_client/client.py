@@ -421,7 +421,7 @@ class OpenAIClient:
         return result
 
     def set_providers(self, value) -> None:
-        """Set OpenRouter providers (used for provider.order and provider.only). Empty = off."""
+        """Set OpenRouter providers (sent as provider.only). Empty = off."""
         old = self.providers
         self.providers = self._normalize_providers(value)
         logger.info("providers changed", extra={"old": old, "new": self.providers})
@@ -435,7 +435,7 @@ class OpenAIClient:
         providers = getattr(self, "providers", None)
         if not providers or not isinstance(providers, list):
             return {}
-        return {"provider": {"order": list(providers), "only": list(providers)}}
+        return {"provider": {"only": list(providers)}}
 
     def _extra_body_kwargs(
         self,

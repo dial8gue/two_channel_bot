@@ -65,7 +65,7 @@ async def set_commands():
             BotCommand(command="set_inline_max_tokens", description="Лимит токенов для /ask"),
             BotCommand(command="set_vision_max_tokens", description="Лимит токенов для vision"),
             BotCommand(command="set_context_messages", description="Сообщений контекста вокруг цитаты"),
-            BotCommand(command="set_providers", description="Провайдеры OpenRouter (order/only)"),
+            BotCommand(command="set_providers", description="Провайдеры OpenRouter (only)"),
             BotCommand(command="set_temperature", description="Температура для анализа"),
             BotCommand(command="set_inline_temperature", description="Температура для /ask"),
             BotCommand(command="persona", description="Показать персону бота"),

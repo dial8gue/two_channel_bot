@@ -85,7 +85,7 @@ class Config:
     # Sampling temperatures: analysis (/analyze) and inline answers (/ask)
     temperature: float = 0.7
     inline_temperature: float = 0.7
-    # OpenRouter provider routing: slugs used for both provider.order and provider.only
+    # OpenRouter provider routing: slugs sent as provider.only
     openrouter_providers: List[str] = field(default_factory=list)
 
     @classmethod

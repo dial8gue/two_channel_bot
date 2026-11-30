@@ -1,4 +1,4 @@
-"""Tests for OpenRouter providers routing (provider.order / provider.only)."""
+"""Tests for OpenRouter providers routing (provider.only)."""
 import pytest
 
 from config.settings import Config
@@ -19,13 +19,10 @@ def test_parse_providers(raw, expected):
 
 
 @pytest.mark.unit
-def test_providers_go_to_order_and_only():
+def test_providers_go_to_only():
     client = OpenAIClient(api_key="k", providers=["deepinfra", "together"])
     kwargs = client._extra_body_kwargs("low")
-    assert kwargs["extra_body"]["provider"] == {
-        "order": ["deepinfra", "together"],
-        "only": ["deepinfra", "together"],
-    }
+    assert kwargs["extra_body"]["provider"] == {"only": ["deepinfra", "together"]}
     assert kwargs["extra_body"]["reasoning"] == {"effort": "low"}
 
 

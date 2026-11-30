@@ -826,7 +826,7 @@ def create_admin_router(config: Config) -> Router:
         openai_client: OpenAIClient,
     ):
         """
-        Handle /set_providers: OpenRouter providers list, sent as provider.order and provider.only.
+        Handle /set_providers: OpenRouter providers list, sent as provider.only.
 
         Usage:
             /set_providers deepinfra, together
@@ -840,7 +840,7 @@ def create_admin_router(config: Config) -> Router:
                     f"Провайдеры OpenRouter: `{shown}`\n\n"
                     "Использование:\n"
                     "• /set\\_providers <список через запятую> — задать провайдеров "
-                    "(попадут и в `order`, и в `only`)\n"
+                    "(параметр `only`)\n"
                     "• /set\\_providers default — снять ограничение\n\n"
                     "Пример: `/set_providers deepinfra, together`",
                     parse_mode=ParseMode.MARKDOWN,
