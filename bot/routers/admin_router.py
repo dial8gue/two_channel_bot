@@ -8,7 +8,6 @@ from aiogram import Router, Bot
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.filters import Command, CommandObject
 from aiogram.enums import ParseMode, ChatType
-from aiogram.exceptions import TelegramBadRequest
 
 from bot.filters.admin_filter import IsAdminFilter
 from services.analysis_service import AnalysisService
@@ -23,6 +22,7 @@ from utils.message_formatter import MessageFormatter
 from utils.telegram_sender import send_analysis_with_fallback, safe_reply, typing_loop
 from config.settings import Config
 from utils.user_display import get_user_display_name
+from utils.chat_members import make_member_check
 
 
 logger = logging.getLogger(__name__)
@@ -1367,15 +1367,21 @@ def create_admin_router(config: Config) -> Router:
             logger.error(f"Error in /set_gender command: {e}", exc_info=True)
             await message.answer("❌ Не удалось сохранить пол.")
     
-    @router.message(
-        Command("genders"),
-        admin_filter,
-        lambda message: message.chat.type == ChatType.PRIVATE
-    )
+    def _group_member_check(message: Message):
+        """Membership predicate for lists shown in a group; None in a private chat."""
+        if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return make_member_check(message.bot, message.chat.id)
+        return None
+
+    @router.message(Command("genders"), admin_filter)
     async def cmd_genders(message: Message, gender_service: GenderService):
-        """Show all users with a saved gender (private chat only, plain text, split to fit limits)."""
+        """
+        Show users with a saved gender (plain text, split to fit limits).
+
+        In a private chat: everyone. In a group: only current members of the group.
+        """
         try:
-            text = await gender_service.format_list()
+            text = await gender_service.format_list(_group_member_check(message))
             chunk = ""
             for line in text.split("\n"):
                 if len(chunk) + len(line) + 1 > 3500:
@@ -1409,22 +1415,7 @@ def create_admin_router(config: Config) -> Router:
                     reply_msg.from_user.id,
                     get_user_display_name(reply_msg.from_user)
                 )
-            member_check = None
-            if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-                # Bot API has no "list members" method: check each aliased user
-                chat_id = message.chat.id
-
-                async def member_check(user_id: int) -> bool:
-                    try:
-                        member = await message.bot.get_chat_member(chat_id, user_id)
-                    except TelegramBadRequest as e:
-                        # "user not found" / "participant_id_invalid": never was in the chat
-                        logger.debug(f"get_chat_member({user_id}) failed: {e}")
-                        return False
-                    if member.status == "restricted":
-                        # Restricted users may have already left the chat
-                        return bool(getattr(member, "is_member", True))
-                    return member.status not in ("left", "kicked")
+            member_check = _group_member_check(message)
 
             text = await alias_service.handle_command(
                 action=action,

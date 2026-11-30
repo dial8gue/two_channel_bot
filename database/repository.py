@@ -1169,25 +1169,30 @@ class UserGenderRepository:
         Returns:
             User id or None if the user is unknown
         """
-        name = "@" + username.lstrip("@").lower()
+        bare = username.lstrip("@").lower()
+        if not bare:
+            return None
+        # Older rows store usernames without the leading '@', so match both forms
+        names = ("@" + bare, bare)
         conn = await self.db_connection.get_connection()
-        
         cursor = await conn.execute(
-            "SELECT user_id FROM messages WHERE LOWER(username) = ? "
+            "SELECT user_id FROM messages WHERE LOWER(username) IN (?, ?) "
             "ORDER BY timestamp DESC LIMIT 1",
-            (name,)
+            names
         )
         row = await cursor.fetchone()
         if row:
             return row['user_id']
-        
-        cursor = await conn.execute(
-            "SELECT user_id FROM user_genders WHERE LOWER(username) = ? "
-            "ORDER BY updated_at DESC LIMIT 1",
-            (name,)
-        )
-        row = await cursor.fetchone()
-        return row['user_id'] if row else None
+        for table in ("user_genders", "user_aliases"):
+            cursor = await conn.execute(
+                f"SELECT user_id FROM {table} WHERE LOWER(username) IN (?, ?) "
+                "ORDER BY updated_at DESC LIMIT 1",
+                names
+            )
+            row = await cursor.fetchone()
+            if row:
+                return row['user_id']
+        return None
 
 
 class UserAliasRepository:

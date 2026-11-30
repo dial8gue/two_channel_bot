@@ -1,10 +1,10 @@
 """Service for names/nicknames of users (helps the model match "Катя" to @neurokatya26)."""
-import asyncio
 import logging
 import re
-from typing import Awaitable, Callable, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from database.repository import UserAliasRepository
+from utils.chat_members import MemberCheck, filter_members
 
 logger = logging.getLogger(__name__)
 
@@ -15,12 +15,6 @@ ACTION_CLEAR = "clear"
 
 MAX_ALIAS_LENGTH = 50
 MAX_ALIASES_PER_USER = 30
-
-# Parallel membership checks when listing aliases of a group
-MEMBER_CHECK_CONCURRENCY = 10
-
-# Async predicate "is this user a member of the current chat?"
-MemberCheck = Callable[[int], Awaitable[bool]]
 
 USAGE = (
     "Алиасы — имена и прозвища, которыми участника называют в чате.\n\n"
@@ -175,7 +169,7 @@ class AliasService:
             return "Алиасы пока не заданы.\n\n" + USAGE
         title = "Алиасы"
         if member_check is not None:
-            rows = await self._filter_members(rows, member_check)
+            rows = await filter_members(rows, member_check)
             if not rows:
                 return "У участников этой группы алиасов нет."
             title = "Алиасы участников группы"
@@ -184,25 +178,6 @@ class AliasService:
             for r in rows
         ]
         return f"{title} ({len(rows)}):\n" + "\n".join(lines)
-
-    @staticmethod
-    async def _filter_members(rows: List[dict], member_check: MemberCheck) -> List[dict]:
-        """Keep rows of chat members; a failed check keeps the row (do not hide data)."""
-        semaphore = asyncio.Semaphore(MEMBER_CHECK_CONCURRENCY)
-
-        async def keep(row: dict) -> bool:
-            async with semaphore:
-                try:
-                    return await member_check(row["user_id"])
-                except Exception as e:
-                    logger.warning(
-                        f"Membership check failed, keeping user in the list: {e}",
-                        extra={"user_id": row["user_id"]}
-                    )
-                    return True
-
-        flags = await asyncio.gather(*(keep(r) for r in rows))
-        return [r for r, ok in zip(rows, flags) if ok]
 
     async def _format_one(self, user_id: int, name: str) -> str:
         aliases = await self.repository.get(user_id)

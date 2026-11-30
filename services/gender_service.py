@@ -3,6 +3,7 @@ import logging
 from typing import Optional, Tuple
 
 from database.repository import UserGenderRepository
+from utils.chat_members import MemberCheck, filter_members
 
 
 logger = logging.getLogger(__name__)
@@ -105,16 +106,27 @@ class GenderService:
         )
         return f"Готово: у {target_name} теперь {GENDER_LABELS[gender]} пол."
     
-    async def format_list(self) -> str:
-        """Return a plain-text list of all saved genders."""
+    async def format_list(self, member_check: Optional[MemberCheck] = None) -> str:
+        """
+        Return a plain-text list of saved genders.
+
+        With ``member_check`` only users for whom it returns True are listed
+        (genders of the current group's members).
+        """
         rows = await self.repository.get_all()
         if not rows:
             return "Пол пока не задан ни одному пользователю."
+        title = "Заданный пол"
+        if member_check is not None:
+            rows = await filter_members(rows, member_check)
+            if not rows:
+                return "У участников этой группы пол не задан."
+            title = "Заданный пол участников группы"
         lines = [
             f"{r['username'] or 'без username'} ({r['user_id']}): {GENDER_LABELS.get(r['gender'], r['gender'])}"
             for r in rows
         ]
-        return f"Заданный пол ({len(rows)}):\n" + "\n".join(lines)
+        return f"{title} ({len(rows)}):\n" + "\n".join(lines)
     
     async def _resolve_ref(self, ref: str) -> Optional[Tuple[int, str]]:
         """Resolve '@username' or a numeric user id to (user_id, display name)."""
