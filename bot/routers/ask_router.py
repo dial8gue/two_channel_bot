@@ -75,6 +75,13 @@ def _detect_mime(data: bytes) -> str:
     return "image/jpeg"
 
 
+def clear_media_description_cache() -> int:
+    """Drop all cached sticker/GIF descriptions. Returns the number of removed entries."""
+    count = len(_media_description_cache)
+    _media_description_cache.clear()
+    return count
+
+
 def _cache_get(key: tuple[str, str]) -> str | None:
     value = _media_description_cache.get(key)
     if value is not None:
@@ -178,8 +185,7 @@ async def _extract_image_description(message: Message, openai_client: OpenAIClie
             return None
 
         if kind == "sticker":
-            emoji = source.sticker.emoji
-            prefix = "Стикер" + (f" (эмодзи: {emoji})" if emoji else "")
+            prefix = "Стикер"
         else:
             prefix = "GIF (виден только один кадр)"
         result = f"{prefix}. Предположительное описание: {description}"

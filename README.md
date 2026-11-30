@@ -279,6 +279,7 @@ python -m bot.main
 | `/start_collection` | Личный чат | Возобновить сбор сообщений | `/start_collection` |
 | `/stop_collection` | Личный чат | Остановить сбор сообщений | `/stop_collection` |
 | `/toggle_vision` | Личный чат | Включить/выключить распознавание изображений | `/toggle_vision` |
+| `/clear_sticker_cache` | Личный чат | Очистить кеш описаний стикеров и GIF | `/clear_sticker_cache` |
 | `/manage_groups` | Личный чат | Управление группами (отключение/выход) | `/manage_groups` |
 
 **Особенности команды `/analyze`:**

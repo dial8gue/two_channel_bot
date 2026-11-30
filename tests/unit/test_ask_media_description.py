@@ -46,7 +46,7 @@ async def test_static_sticker_described_with_emoji_and_cached():
     first = await _extract_image_description(_message(sticker=sticker), client)
     second = await _extract_image_description(_message(sticker=sticker), client)
 
-    assert "😂" in first and "Предположительное описание" in first and "Кот грустит" in first
+    assert "😂" not in first and "Предположительное описание" in first and "Кот грустит" in first
     assert second == first
     assert client.describe_image.await_count == 1
     assert client.describe_image.await_args.kwargs["mime_type"] == "image/webp"

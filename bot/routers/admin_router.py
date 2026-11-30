@@ -1405,6 +1405,18 @@ def create_admin_router(config: Config) -> Router:
             ),
         )
     
+    @router.message(Command("clear_sticker_cache"), admin_filter)
+    async def cmd_clear_sticker_cache(message: Message):
+        """Handle /clear_sticker_cache command: drop cached sticker/GIF descriptions."""
+        from bot.routers.ask_router import clear_media_description_cache
+
+        count = clear_media_description_cache()
+        await message.answer(f"🧹 Кеш описаний стикеров и GIF очищен (записей: {count}).")
+        logger.info(
+            "Sticker description cache cleared",
+            extra={"admin_id": message.from_user.id, "entries": count}
+        )
+
     @router.message(Command("toggle_vision"), admin_filter)
     async def cmd_toggle_vision(
         message: Message,
