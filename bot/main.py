@@ -20,12 +20,14 @@ from database.repository import (
     CacheRepository,
     DebounceRepository,
     GroupRepository,
-    UserGenderRepository
+    UserGenderRepository,
+    UserAliasRepository
 )
 from services.message_service import MessageService
 from services.analysis_service import AnalysisService
 from services.admin_service import AdminService
 from services.gender_service import GenderService
+from services.alias_service import AliasService
 from openai_client.client import OpenAIClient
 from utils.cache_manager import CacheManager
 from utils.debounce_manager import DebounceManager
@@ -108,6 +110,7 @@ async def main() -> None:
         debounce_repository = DebounceRepository(db_connection)
         group_repository = GroupRepository(db_connection)
         user_gender_repository = UserGenderRepository(db_connection)
+        user_alias_repository = UserAliasRepository(db_connection)
         
         # Create utility instances
         logger.info("Creating utility instances...")
@@ -296,10 +299,12 @@ async def main() -> None:
             cache_ttl_minutes=config.cache_ttl_minutes,
             analysis_period_hours=config.analysis_period_hours,
             inline_debounce_seconds=config.inline_debounce_seconds,
-            user_gender_repository=user_gender_repository
+            user_gender_repository=user_gender_repository,
+            user_alias_repository=user_alias_repository
         )
-        
+
         gender_service = GenderService(user_gender_repository)
+        alias_service = AliasService(user_alias_repository)
         
         # Load saved inline_debounce_seconds override from database
         saved_inline_debounce = await config_repository.get("inline_debounce_seconds")
@@ -339,6 +344,8 @@ async def main() -> None:
                 link_preview_is_disabled=True,
             )
         )
+        # Bot id comes from the token: the bot's saved answers are labelled in prompts
+        openai_client.bot_user_id = bot.id
         
         dp = Dispatcher()
         
@@ -380,6 +387,7 @@ async def main() -> None:
         dp['analysis_service'] = analysis_service
         dp['admin_service'] = admin_service
         dp['gender_service'] = gender_service
+        dp['alias_service'] = alias_service
         dp['openai_client'] = openai_client
         dp['debounce_manager'] = debounce_manager
         dp['config'] = config

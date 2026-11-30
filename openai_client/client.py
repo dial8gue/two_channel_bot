@@ -20,6 +20,7 @@ from .prompts import (
     build_question_with_context_system_prompt,
     build_simple_question_system_prompt,
     build_question_user_prompt,
+    build_aliases_block,
     build_genders_block,
 )
 
@@ -92,6 +93,9 @@ class OpenAIClient:
         if inline_context_messages <= 0:
             raise ValueError("inline_context_messages must be positive")
         self.inline_context_messages = int(inline_context_messages)
+        # Telegram id of the bot itself: its saved answers are shown as BOT_AUTHOR_LABEL
+        # and replies to them as "(в ответ боту)". Set in bot/main.py.
+        self.bot_user_id: Optional[int] = None
         self.temperature = self._validate_temperature(temperature, "temperature")
         self.inline_temperature = self._validate_temperature(inline_temperature, "inline_temperature")
         self.persona = self._normalize_persona(persona)
@@ -791,7 +795,9 @@ class OpenAIClient:
     async def analyze_messages(
         self,
         messages: List[MessageModel],
-        genders: Optional[Dict[str, str]] = None
+        genders: Optional[Dict[str, str]] = None,
+        aliases: Optional[Dict[str, List[str]]] = None,
+        reply_authors: Optional[Dict[int, tuple]] = None
     ) -> str:
         """
         Analyze messages using OpenAI API.
@@ -799,7 +805,10 @@ class OpenAIClient:
         Args:
             messages: List of messages to analyze
             genders: Optional mapping "display name -> 'f' | 'm'" of known participants
-            
+            aliases: Optional mapping "display name -> names used in the chat"
+            reply_authors: Optional {message_id: (user_id, username)} of reply
+                targets that are not in ``messages``
+
         Returns:
             Analysis result as formatted text
             
@@ -813,8 +822,12 @@ class OpenAIClient:
             return "Нет сообщений для анализа."
         
         try:
-            messages_text = self._format_messages_for_prompt(messages)
-            prompt = build_analysis_user_prompt(messages_text, build_genders_block(genders))
+            messages_text = self._format_messages_for_prompt(messages, reply_authors)
+            prompt = build_analysis_user_prompt(
+                messages_text,
+                build_genders_block(genders),
+                build_aliases_block(aliases)
+            )
             
             logger.info(
                 "Sending analysis request to OpenAI",
@@ -873,23 +886,55 @@ class OpenAIClient:
                 f"Неожиданная ошибка при анализе: {str(e)}"
             ) from e
     
-    @staticmethod
-    def _build_reply_suffix(msg: MessageModel, by_id: Dict[tuple, MessageModel]) -> str:
-        """Return " (в ответ на <автор>)" if the replied message is in the selection."""
+    # Author label of the bot's own saved answers in chat logs
+    BOT_AUTHOR_LABEL = "ТЫ (бот)"
+
+    def is_bot_message(self, msg: MessageModel) -> bool:
+        """Whether the message is a saved answer of the bot itself."""
+        return self.bot_user_id is not None and msg.user_id == self.bot_user_id
+
+    def _author_label(self, msg: MessageModel) -> str:
+        return self.BOT_AUTHOR_LABEL if self.is_bot_message(msg) else msg.username
+
+    def _build_reply_suffix(
+        self,
+        msg: MessageModel,
+        by_id: Dict[tuple, MessageModel],
+        reply_authors: Optional[Dict[int, tuple]] = None
+    ) -> str:
+        """
+        Return " (в ответ на <автор>)" or " (в ответ боту)" for a reply.
+
+        The author is taken from the selected messages first, then from
+        ``reply_authors`` ({message_id: (user_id, username)}) loaded from the DB
+        for replies whose target is outside the selection.
+        """
         if msg.reply_to_message_id is None:
             return ""
         target = by_id.get((msg.chat_id, msg.reply_to_message_id))
-        if target is None:
+        if target is not None:
+            user_id, name = target.user_id, target.username
+        elif reply_authors and msg.reply_to_message_id in reply_authors:
+            user_id, name = reply_authors[msg.reply_to_message_id]
+        else:
             return ""
-        return f" (в ответ на {target.username})"
+        if self.bot_user_id is not None and user_id == self.bot_user_id:
+            return " (в ответ боту)"
+        return f" (в ответ на {name})"
 
-    def _format_messages_for_prompt(self, messages: List[MessageModel]) -> str:
+    def _format_messages_for_prompt(
+        self,
+        messages: List[MessageModel],
+        reply_authors: Optional[Dict[int, tuple]] = None
+    ) -> str:
         """
         Format messages list into text for prompt.
         
         Args:
             messages: List of messages to format
-            
+            reply_authors: Optional {message_id: (user_id, username)} of reply
+                targets that are not in ``messages``
+
         Returns:
             Formatted messages as string
         """
@@ -898,7 +943,7 @@ class OpenAIClient:
         message_lines = []
         for msg in sorted_messages:
             timestamp_str = format_datetime(msg.timestamp, self.timezone)
-            reply_str = self._build_reply_suffix(msg, by_id)
+            reply_str = self._build_reply_suffix(msg, by_id, reply_authors)
             reactions_str = ""
             
             if msg.reactions:
@@ -906,7 +951,7 @@ class OpenAIClient:
                 reactions_str = f" [Реакции: {', '.join(reactions_list)}]"
             
             message_lines.append(
-                f"[{timestamp_str}] {msg.username}{reply_str}: {msg.text}{reactions_str}"
+                f"[{timestamp_str}] {self._author_label(msg)}{reply_str}: {msg.text}{reactions_str}"
             )
         
         return "\n".join(message_lines)
@@ -962,7 +1007,9 @@ class OpenAIClient:
         reply_timestamp: Optional[datetime] = None,
         asking_user: Optional[str] = None,
         image_description: Optional[str] = None,
-        genders: Optional[Dict[str, str]] = None
+        genders: Optional[Dict[str, str]] = None,
+        aliases: Optional[Dict[str, List[str]]] = None,
+        reply_authors: Optional[Dict[int, tuple]] = None
     ) -> str:
         """
         Answer user's question based on chat context.
@@ -975,7 +1022,10 @@ class OpenAIClient:
             asking_user: Optional username of the person asking
             image_description: Optional description of attached image
             genders: Optional mapping "display name -> 'f' | 'm'" of known participants
-            
+            aliases: Optional mapping "display name -> names used in the chat"
+            reply_authors: Optional {message_id: (user_id, username)} of reply
+                targets that are not in ``messages``
+
         Returns:
             Answer to the question (max 5 sentences)
             
@@ -996,10 +1046,13 @@ class OpenAIClient:
                 )
                 return await self.answer_question_simple(question, genders=asker_genders)
             
-            messages_text = self._get_context_messages_text(messages, reply_timestamp)
+            messages_text = self._get_context_messages_text(
+                messages, reply_timestamp, reply_authors
+            )
             prompt = build_question_user_prompt(
                 question, messages_text, reply_context, asking_user, image_description,
-                genders_block=build_genders_block(genders)
+                genders_block=build_genders_block(genders),
+                aliases_block=build_aliases_block(aliases)
             )
             
             logger.info(
@@ -1059,7 +1112,8 @@ class OpenAIClient:
     def _get_context_messages_text(
         self,
         messages: List[MessageModel],
-        reply_timestamp: Optional[datetime] = None
+        reply_timestamp: Optional[datetime] = None,
+        reply_authors: Optional[Dict[int, tuple]] = None
     ) -> str:
         """
         Get formatted context messages around reply or recent messages.
@@ -1109,8 +1163,10 @@ class OpenAIClient:
         message_lines = []
         for msg in recent_messages:
             timestamp_str = format_datetime(msg.timestamp, self.timezone)
-            reply_str = self._build_reply_suffix(msg, by_id)
-            message_lines.append(f"[{timestamp_str}] {msg.username}{reply_str}: {msg.text}")
+            reply_str = self._build_reply_suffix(msg, by_id, reply_authors)
+            message_lines.append(
+                f"[{timestamp_str}] {self._author_label(msg)}{reply_str}: {msg.text}"
+            )
         
         return "\n".join(message_lines) if message_lines else "Нет сообщений в контексте"
     

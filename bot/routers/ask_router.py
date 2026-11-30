@@ -303,17 +303,34 @@ async def _handle_question(
         
         # Send reply with fallback on parsing error
         try:
-            await safe_reply(message, answer, parse_mode="Markdown")
+            sent = await safe_reply(message, answer, parse_mode="Markdown")
         except Exception as parse_error:
             logger.warning(f"Markdown parsing error, trying HTML: {parse_error}")
             try:
                 html_answer = MessageFormatter.convert_to_html(answer)
-                await safe_reply(message, html_answer, parse_mode="HTML")
+                sent = await safe_reply(message, html_answer, parse_mode="HTML")
             except Exception as html_error:
                 logger.warning(f"HTML parsing error, sending plain text: {html_error}")
                 plain_answer = MessageFormatter.strip_formatting(answer)
-                await safe_reply(message, plain_answer)
-        
+                sent = await safe_reply(message, plain_answer)
+
+        # Keep the answer in the chat log (when collection is on) so later
+        # context shows the conversation and replies to it get "(в ответ боту)"
+        if config.collection_enabled and sent is not None:
+            try:
+                await analysis_service.save_bot_answer(
+                    chat_id=message.chat.id,
+                    message_id=sent.message_id,
+                    text=MessageFormatter.strip_formatting(answer),
+                    timestamp=datetime.fromtimestamp(sent.date.timestamp()),
+                    reply_to_message_id=(
+                        sent.reply_to_message.message_id if sent.reply_to_message else None
+                    ),
+                    bot_username=await _get_bot_username(message.bot)
+                )
+            except Exception as e:
+                logger.warning(f"Failed to store bot answer: {e}")
+
         logger.info(
             "Question processed successfully",
             extra={

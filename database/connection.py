@@ -113,6 +113,17 @@ class DatabaseConnection:
                 )
             """)
             
+            # Create user aliases table: names/nicknames used for a user in chats
+            # (global, keyed by Telegram user id; aliases stored as a JSON list)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS user_aliases (
+                    user_id INTEGER PRIMARY KEY,
+                    aliases TEXT NOT NULL,
+                    username TEXT,
+                    updated_at DATETIME NOT NULL
+                )
+            """)
+
             await conn.commit()
             logger.info(f"Database initialized successfully at {self.db_path}")
             

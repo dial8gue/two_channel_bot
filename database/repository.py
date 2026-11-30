@@ -1,9 +1,10 @@
 """
 Repository layer for database operations.
 """
+import json
 import logging
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from database.connection import DatabaseConnection
 from database.models import MessageModel, ConfigModel, CacheModel, DebounceModel, GroupModel
@@ -323,6 +324,41 @@ class MessageRepository:
                 exc_info=True,
             )
             raise
+
+    async def get_authors(
+        self,
+        chat_id: int,
+        message_ids: Iterable[int]
+    ) -> Dict[int, Tuple[int, str]]:
+        """
+        Return authors of the given messages of a chat.
+
+        Used to label replies whose target is outside the selected messages.
+
+        Args:
+            chat_id: Chat the messages belong to
+            message_ids: Telegram message ids
+
+        Returns:
+            {message_id: (user_id, username)} for the messages found in the DB
+        """
+        ids = list(set(message_ids))
+        result: Dict[int, Tuple[int, str]] = {}
+        if not ids:
+            return result
+        conn = await self.db_connection.get_connection()
+        # SQLite limits the number of bound variables, so chunk the IN (...) list
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            placeholders = ",".join("?" * len(chunk))
+            cursor = await conn.execute(
+                f"SELECT message_id, user_id, username FROM messages "
+                f"WHERE chat_id = ? AND message_id IN ({placeholders})",
+                [chat_id, *chunk]
+            )
+            for row in await cursor.fetchall():
+                result[row['message_id']] = (row['user_id'], row['username'])
+        return result
 
     async def get_by_user_and_period(self, user_id: int, start_time: datetime, chat_id: Optional[int] = None) -> List[MessageModel]:
         """
@@ -1152,3 +1188,156 @@ class UserGenderRepository:
         )
         row = await cursor.fetchone()
         return row['user_id'] if row else None
+
+
+class UserAliasRepository:
+    """Repository for names/nicknames of users (global, keyed by user id)."""
+
+    # SQLite limits the number of bound variables, so IN (...) queries are chunked
+    _CHUNK_SIZE = 500
+
+    def __init__(self, db_connection: DatabaseConnection):
+        """
+        Initialize user alias repository.
+
+        Args:
+            db_connection: Database connection manager
+        """
+        self.db_connection = db_connection
+
+    @staticmethod
+    def _decode(value: Optional[str]) -> List[str]:
+        """Decode the JSON list stored in the aliases column."""
+        if not value:
+            return []
+        try:
+            data = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [str(a) for a in data if str(a).strip()]
+
+    async def get(self, user_id: int) -> List[str]:
+        """Return aliases of the user (empty list if none)."""
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT aliases FROM user_aliases WHERE user_id = ?",
+            (user_id,)
+        )
+        row = await cursor.fetchone()
+        return self._decode(row['aliases']) if row else []
+
+    async def get_many(self, user_ids: Iterable[int]) -> Dict[int, List[str]]:
+        """Return {user_id: aliases} for the given users that have aliases."""
+        ids = list(set(user_ids))
+        result: Dict[int, List[str]] = {}
+        if not ids:
+            return result
+        conn = await self.db_connection.get_connection()
+        for i in range(0, len(ids), self._CHUNK_SIZE):
+            chunk = ids[i:i + self._CHUNK_SIZE]
+            placeholders = ",".join("?" * len(chunk))
+            cursor = await conn.execute(
+                f"SELECT user_id, aliases FROM user_aliases WHERE user_id IN ({placeholders})",
+                chunk
+            )
+            for row in await cursor.fetchall():
+                aliases = self._decode(row['aliases'])
+                if aliases:
+                    result[row['user_id']] = aliases
+        return result
+
+    async def set(self, user_id: int, aliases: List[str], username: Optional[str] = None) -> None:
+        """
+        Save the full list of aliases for the user (overwrites the previous list).
+
+        An empty list removes the record.
+
+        Args:
+            user_id: Telegram user id
+            aliases: Names/nicknames used for the user in chats
+            username: Display name at the time of saving (used to resolve @username later)
+        """
+        if not aliases:
+            await self.delete(user_id)
+            return
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO user_aliases (user_id, aliases, username, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    aliases = excluded.aliases,
+                    username = COALESCE(excluded.username, user_aliases.username),
+                    updated_at = excluded.updated_at
+                """,
+                (user_id, json.dumps(aliases, ensure_ascii=False), username, datetime.now())
+            )
+            await conn.commit()
+            logger.debug(f"User aliases set: user_id={user_id}, count={len(aliases)}")
+        except Exception as e:
+            logger.error(f"Failed to set user aliases: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+
+    async def get_all(self) -> List[dict]:
+        """Return all aliases as [{'user_id', 'aliases', 'username'}], ordered by username."""
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT user_id, aliases, username FROM user_aliases "
+            "ORDER BY LOWER(COALESCE(username, '')), user_id"
+        )
+        return [
+            {"user_id": r["user_id"], "aliases": self._decode(r["aliases"]), "username": r["username"]}
+            for r in await cursor.fetchall()
+        ]
+
+    async def delete(self, user_id: int) -> None:
+        """Remove all aliases of the user."""
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute("DELETE FROM user_aliases WHERE user_id = ?", (user_id,))
+            await conn.commit()
+        except Exception as e:
+            logger.error(f"Failed to delete user aliases: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+
+    async def find_user(self, username: str) -> Optional[Tuple[int, str]]:
+        """
+        Resolve a username to (user_id, display name).
+
+        Looks at the latest saved message first (stored names may be with or
+        without a leading '@'), then at usernames saved with aliases and genders.
+
+        Args:
+            username: Username with or without leading '@'
+
+        Returns:
+            (user_id, display name) or None if the user is unknown
+        """
+        bare = username.lstrip("@").lower()
+        if not bare:
+            return None
+        names = ("@" + bare, bare)
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT user_id, username FROM messages WHERE LOWER(username) IN (?, ?) "
+            "ORDER BY timestamp DESC LIMIT 1",
+            names
+        )
+        row = await cursor.fetchone()
+        if row:
+            return row['user_id'], row['username']
+        for table in ("user_aliases", "user_genders"):
+            cursor = await conn.execute(
+                f"SELECT user_id, username FROM {table} WHERE LOWER(username) IN (?, ?) "
+                "ORDER BY updated_at DESC LIMIT 1",
+                names
+            )
+            row = await cursor.fetchone()
+            if row and row['username']:
+                return row['user_id'], row['username']
+        return None

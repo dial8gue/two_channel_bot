@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from database.models import MessageModel
-from database.repository import MessageRepository, UserGenderRepository
+from database.repository import MessageRepository, UserAliasRepository, UserGenderRepository
 from openai_client.client import OpenAIClient
 from utils.cache_manager import CacheManager
 from utils.debounce_manager import DebounceManager
@@ -34,7 +34,8 @@ class AnalysisService:
         cache_ttl_minutes: int,
         analysis_period_hours: int,
         inline_debounce_seconds: int = 3600,
-        user_gender_repository: Optional[UserGenderRepository] = None
+        user_gender_repository: Optional[UserGenderRepository] = None,
+        user_alias_repository: Optional[UserAliasRepository] = None
     ):
         """
         Initialize analysis service.
@@ -49,6 +50,7 @@ class AnalysisService:
             analysis_period_hours: Default analysis period in hours
             inline_debounce_seconds: Minimum interval between inline questions for users
             user_gender_repository: Optional repository of user genders for prompts
+            user_alias_repository: Optional repository of user names/nicknames for prompts
         """
         self.message_repository = message_repository
         self.openai_client = openai_client
@@ -59,6 +61,7 @@ class AnalysisService:
         self.analysis_period_hours = analysis_period_hours
         self.inline_debounce_seconds = inline_debounce_seconds
         self.user_gender_repository = user_gender_repository
+        self.user_alias_repository = user_alias_repository
     
     async def _collect_genders(
         self,
@@ -81,6 +84,95 @@ class AnalysisService:
         except Exception as e:
             logger.warning(f"Failed to load user genders: {e}")
             return {}
+
+    def _bot_user_id(self) -> Optional[int]:
+        """Telegram id of the bot (None until set in bot/main.py)."""
+        bot_id = getattr(self.openai_client, "bot_user_id", None)
+        return bot_id if isinstance(bot_id, int) else None
+
+    def _is_bot_message(self, msg: MessageModel) -> bool:
+        bot_id = self._bot_user_id()
+        return bot_id is not None and msg.user_id == bot_id
+
+    async def _collect_aliases(
+        self,
+        messages: List[MessageModel],
+        extra_users: Optional[Dict[int, str]] = None
+    ) -> Dict[str, List[str]]:
+        """
+        Build mapping "display name -> names used in the chat" for users with aliases.
+
+        Never raises: a failure here must not break analysis or answers.
+        """
+        if self.user_alias_repository is None:
+            return {}
+        try:
+            pairs = {
+                (m.user_id, m.username) for m in messages
+                if not self._is_bot_message(m)
+            }
+            if extra_users:
+                pairs.update(extra_users.items())
+            aliases = await self.user_alias_repository.get_many(uid for uid, _ in pairs)
+            return {name: aliases[uid] for uid, name in pairs if uid in aliases and name}
+        except Exception as e:
+            logger.warning(f"Failed to load user aliases: {e}")
+            return {}
+
+    async def _collect_reply_authors(
+        self,
+        messages: List[MessageModel],
+        chat_id: int
+    ) -> Dict[int, tuple]:
+        """
+        Load authors of replied messages that are not among ``messages``.
+
+        Returns {message_id: (user_id, username)}. Never raises.
+        """
+        present = {m.message_id for m in messages}
+        missing = {
+            m.reply_to_message_id for m in messages
+            if m.reply_to_message_id is not None and m.reply_to_message_id not in present
+        }
+        if not missing:
+            return {}
+        try:
+            return await self.message_repository.get_authors(chat_id, missing)
+        except Exception as e:
+            logger.warning(f"Failed to load reply authors: {e}")
+            return {}
+
+    async def save_bot_answer(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        timestamp: datetime,
+        reply_to_message_id: Optional[int] = None,
+        bot_username: Optional[str] = None
+    ) -> None:
+        """
+        Store the bot's answer in the chat log so later context shows the
+        whole conversation and replies to the bot get "(в ответ боту)".
+
+        Never raises: a failure here must not affect the sent answer.
+        """
+        bot_id = self._bot_user_id()
+        if bot_id is None or not text:
+            return
+        try:
+            await self.message_repository.create(MessageModel(
+                message_id=message_id,
+                chat_id=chat_id,
+                user_id=bot_id,
+                username=f"@{bot_username}" if bot_username else "bot",
+                text=text,
+                timestamp=timestamp,
+                reactions={},
+                reply_to_message_id=reply_to_message_id
+            ))
+        except Exception as e:
+            logger.warning(f"Failed to save bot answer: {e}")
     
     async def analyze_messages_with_debounce(
         self,
@@ -139,13 +231,18 @@ class AnalysisService:
                 chat_id=chat_id
             )
             
+            # The bot's own answers are not part of the chat summary; replies to
+            # them are still labelled "(в ответ боту)" via reply_authors
+            messages = [m for m in messages if not self._is_bot_message(m)]
+
             if not messages:
                 logger.warning("No messages found for analysis period")
                 return "Нет сообщений для анализа за указанный период.", False
-            
+
             # Generate cache key and check cache (unless bypassing)
             genders = await self._collect_genders(messages)
-            cache_key = self._generate_cache_key(messages, genders)
+            aliases = await self._collect_aliases(messages)
+            cache_key = self._generate_cache_key(messages, genders, aliases)
             
             if not bypass_cache:
                 cached_result = await self.cache_manager.get(cache_key)
@@ -190,10 +287,15 @@ class AnalysisService:
             
             # Perform new analysis with OpenAI
             logger.info("Performing new analysis with OpenAI")
-            if genders:
-                analysis_result = await self.openai_client.analyze_messages(messages, genders=genders)
-            else:
-                analysis_result = await self.openai_client.analyze_messages(messages)
+            reply_authors = await self._collect_reply_authors(messages, chat_id)
+            analyze_kwargs = {
+                k: v for k, v in (
+                    ("genders", genders),
+                    ("aliases", aliases),
+                    ("reply_authors", reply_authors),
+                ) if v
+            }
+            analysis_result = await self.openai_client.analyze_messages(messages, **analyze_kwargs)
             
             # Cache the result (unless bypassing)
             if not bypass_cache:
@@ -362,7 +464,15 @@ class AnalysisService:
             # Generate answer via OpenAI
             logger.info("Generating answer via OpenAI")
             genders = await self._collect_genders(messages, extra_users)
-            answer_kwargs = {"genders": genders} if genders else {}
+            aliases = await self._collect_aliases(messages, extra_users)
+            reply_authors = await self._collect_reply_authors(messages, chat_id)
+            answer_kwargs = {
+                k: v for k, v in (
+                    ("genders", genders),
+                    ("aliases", aliases),
+                    ("reply_authors", reply_authors),
+                ) if v
+            }
             answer = await self.openai_client.answer_question(
                 question=question,
                 messages=messages,
@@ -406,7 +516,8 @@ class AnalysisService:
     def _generate_cache_key(
         self,
         messages: List[MessageModel],
-        genders: Optional[Dict[str, str]] = None
+        genders: Optional[Dict[str, str]] = None,
+        aliases: Optional[Dict[str, List[str]]] = None
     ) -> str:
         """
         Generate a cache key based on message content hash.
@@ -416,6 +527,7 @@ class AnalysisService:
         - Message texts
         - Reaction counts
         - Known genders of participants (so changing a gender invalidates the cache)
+        - Known aliases of participants (same reason)
         
         This ensures that identical message sets return the same cache key,
         while any changes (new messages, updated reactions) generate a new key.
@@ -423,6 +535,7 @@ class AnalysisService:
         Args:
             messages: List of messages to generate key for
             genders: Optional mapping "display name -> gender" used in the prompt
+            aliases: Optional mapping "display name -> aliases" used in the prompt
             
         Returns:
             SHA256 hash string to use as cache key
@@ -444,6 +557,8 @@ class AnalysisService:
             combined = "|".join(message_data)
             if genders:
                 combined += "|genders:" + json.dumps(genders, sort_keys=True, ensure_ascii=False)
+            if aliases:
+                combined += "|aliases:" + json.dumps(aliases, sort_keys=True, ensure_ascii=False)
             cache_key = hashlib.sha256(combined.encode('utf-8')).hexdigest()
             
             logger.debug(

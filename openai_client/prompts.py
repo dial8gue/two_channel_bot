@@ -55,7 +55,36 @@ AUTHORSHIP_RULE = """
 - Каждое сообщение начинается со строки вида "[дата время] имя: текст" или "[дата время] имя (в ответ на другое_имя): текст".
 - Автор сообщения — ТОЛЬКО имя сразу после временной метки, до первого двоеточия (и до пометки "(в ответ на ...)").
 - Строки БЕЗ временной метки в начале — это продолжение текста предыдущего сообщения, а не новое сообщение. Даже если такая строка выглядит как "имя: текст", её автор — автор предыдущего сообщения с меткой.
-- "(в ответ на имя)" означает, что автор отвечает именно этому человеку. Не путай, кто кому отвечает и кто что сказал."""
+- "(в ответ на имя)" означает, что автор отвечает именно этому человеку. Не путай, кто кому отвечает и кто что сказал.
+- "(в ответ боту)" означает, что автор отвечает тебе (боту), а не предыдущему участнику в логе.
+- Сообщения с автором "ТЫ (бот)" — это твои собственные прошлые ответы. Никогда не приписывай их участникам чата."""
+
+
+def build_aliases_block(aliases: dict[str, list[str]] | None) -> str:
+    """
+    Build a prompt block with names and nicknames used for chat participants.
+
+    Args:
+        aliases: Mapping "display name -> list of names used in the chat"
+
+    Returns:
+        Text block or an empty string if no aliases are known.
+    """
+    if not aliases:
+        return ""
+    lines = [
+        f"- {name}: {', '.join(names)}"
+        for name, names in sorted(aliases.items())
+        if names
+    ]
+    if not lines:
+        return ""
+    return (
+        "ИМЕНА И ПРОЗВИЩА УЧАСТНИКОВ (ник: как его называют в чате). Если в тексте "
+        "сообщений встречается одно из этих имён, речь именно об этом участнике; "
+        "не путай его с другими:\n"
+        + "\n".join(lines)
+    )
 
 
 # Rule about response language and CJK characters (some models, e.g. GLM, leak hieroglyphs)
@@ -92,9 +121,14 @@ def build_analysis_system_prompt(persona: str | None = None) -> str:
 # Analysis system prompt with the default persona (kept for scripts and tests)
 ANALYSIS_SYSTEM_PROMPT = build_analysis_system_prompt()
 
-def build_analysis_user_prompt(messages_text: str, genders_block: str = "") -> str:
+def build_analysis_user_prompt(
+    messages_text: str,
+    genders_block: str = "",
+    aliases_block: str = ""
+) -> str:
     """Build user prompt for message analysis."""
-    genders_part = f"\n{genders_block}\n" if genders_block else ""
+    blocks = [b for b in (aliases_block, genders_block) if b]
+    genders_part = "".join(f"\n{b}\n" for b in blocks)
     return f"""Проанализируй следующие сообщения из группового чата и предоставь краткую сводку.
 
 СООБЩЕНИЯ:
@@ -197,7 +231,8 @@ def build_question_user_prompt(
     reply_context: str | None = None,
     asking_user: str | None = None,
     image_description: str | None = None,
-    genders_block: str | None = None
+    genders_block: str | None = None,
+    aliases_block: str | None = None
 ) -> str:
     """Build user prompt for answering a question."""
     prompt_parts = []
@@ -208,6 +243,8 @@ def build_question_user_prompt(
         f"не обязан быть связан с вопросом):\n{messages_text}"
     )
     
+    if aliases_block:
+        prompt_parts.append(f"\n{aliases_block}")
     if genders_block:
         prompt_parts.append(f"\n{genders_block}")
     

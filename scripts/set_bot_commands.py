@@ -86,6 +86,10 @@ async def set_commands():
             BotCommand(command="set_web_context_size", description="Размер фрагмента Web Search"),
             BotCommand(command="set_gender", description="Задать пол пользователя (f/m)"),
             BotCommand(command="genders", description="Список заданных полов"),
+            BotCommand(command="aliases", description="Алиасы (имена/прозвища) пользователей"),
+            BotCommand(command="set_alias", description="Добавить алиасы: @username Катя, Кети"),
+            BotCommand(command="del_alias", description="Удалить алиасы: @username Кети"),
+            BotCommand(command="clear_alias", description="Удалить все алиасы пользователя"),
             BotCommand(command="manage_groups", description="Управление группами"),
         ]
         

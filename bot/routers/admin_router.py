@@ -8,12 +8,16 @@ from aiogram import Router, Bot
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.filters import Command, CommandObject
 from aiogram.enums import ParseMode, ChatType
+from aiogram.exceptions import TelegramBadRequest
 
 from bot.filters.admin_filter import IsAdminFilter
 from services.analysis_service import AnalysisService
 from services.admin_service import AdminService
 from services.message_service import MessageService
 from services.gender_service import GenderService
+from services.alias_service import (
+    AliasService, ACTION_SHOW, ACTION_ADD, ACTION_REMOVE, ACTION_CLEAR
+)
 from openai_client.client import OpenAIClient
 from utils.message_formatter import MessageFormatter
 from utils.telegram_sender import send_analysis_with_fallback, safe_reply, typing_loop
@@ -1384,6 +1388,86 @@ def create_admin_router(config: Config) -> Router:
             logger.error(f"Error in /genders command: {e}", exc_info=True)
             await message.answer("❌ Не удалось получить список.")
     
+    async def _run_alias_command(
+        message: Message,
+        command: CommandObject,
+        alias_service: AliasService,
+        action: str
+    ) -> None:
+        """
+        Common handler of the alias commands (private chat or group).
+
+        In a group the target user may be given by replying to his message.
+        Long answers are split to fit Telegram limits; sent as plain text.
+        """
+        name = command.command
+        try:
+            reply_target = None
+            reply_msg = message.reply_to_message
+            if reply_msg and reply_msg.from_user and not reply_msg.from_user.is_bot:
+                reply_target = (
+                    reply_msg.from_user.id,
+                    get_user_display_name(reply_msg.from_user)
+                )
+            member_check = None
+            if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+                # Bot API has no "list members" method: check each aliased user
+                chat_id = message.chat.id
+
+                async def member_check(user_id: int) -> bool:
+                    try:
+                        member = await message.bot.get_chat_member(chat_id, user_id)
+                    except TelegramBadRequest as e:
+                        # "user not found" / "participant_id_invalid": never was in the chat
+                        logger.debug(f"get_chat_member({user_id}) failed: {e}")
+                        return False
+                    if member.status == "restricted":
+                        # Restricted users may have already left the chat
+                        return bool(getattr(member, "is_member", True))
+                    return member.status not in ("left", "kicked")
+
+            text = await alias_service.handle_command(
+                action=action,
+                args=command.args or "",
+                reply_target=reply_target,
+                member_check=member_check
+            )
+            chunk = ""
+            for line in text.split("\n"):
+                if len(chunk) + len(line) + 1 > 3500:
+                    await message.answer(chunk, parse_mode=None)
+                    chunk = ""
+                chunk += line + "\n"
+            if chunk:
+                await message.answer(chunk, parse_mode=None)
+            logger.info(
+                f"/{name} command completed",
+                extra={"admin_id": message.from_user.id, "chat_id": message.chat.id}
+            )
+        except Exception as e:
+            logger.error(f"Error in /{name} command: {e}", exc_info=True)
+            await message.answer("❌ Не удалось выполнить команду с алиасами.")
+
+    @router.message(Command("aliases"), admin_filter)
+    async def cmd_aliases(message: Message, command: CommandObject, alias_service: AliasService):
+        """Show all aliases, or aliases of one user (@username, id or reply)."""
+        await _run_alias_command(message, command, alias_service, ACTION_SHOW)
+
+    @router.message(Command("set_alias"), admin_filter)
+    async def cmd_set_alias(message: Message, command: CommandObject, alias_service: AliasService):
+        """Add aliases: /set_alias @username Катя, Кети (or as a reply in a group)."""
+        await _run_alias_command(message, command, alias_service, ACTION_ADD)
+
+    @router.message(Command("del_alias"), admin_filter)
+    async def cmd_del_alias(message: Message, command: CommandObject, alias_service: AliasService):
+        """Remove given aliases: /del_alias @username Кети (or as a reply in a group)."""
+        await _run_alias_command(message, command, alias_service, ACTION_REMOVE)
+
+    @router.message(Command("clear_alias"), admin_filter)
+    async def cmd_clear_alias(message: Message, command: CommandObject, alias_service: AliasService):
+        """Remove all aliases of a user: /clear_alias @username (or as a reply in a group)."""
+        await _run_alias_command(message, command, alias_service, ACTION_CLEAR)
+
     @router.message(Command("set_inline_debounce"), admin_filter)
     async def cmd_set_inline_debounce(
         message: Message,
