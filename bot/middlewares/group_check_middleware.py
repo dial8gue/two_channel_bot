@@ -16,6 +16,17 @@ logger = logging.getLogger(__name__)
 class GroupCheckMiddleware(BaseMiddleware):
     """Middleware to check if bot is enabled in the current group."""
     
+    @staticmethod
+    def _is_admin_panel_command(event: Message, data: Dict[str, Any]) -> bool:
+        """Whether the message is /admin (or /admin@bot) sent by the bot admin."""
+        config = data.get('config')
+        if config is None or event.from_user is None or not event.text:
+            return False
+        if event.from_user.id != config.admin_id:
+            return False
+        command = event.text.split(maxsplit=1)[0].split('@', 1)[0]
+        return command == '/admin'
+    
     async def __call__(
         self,
         handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
@@ -47,6 +58,10 @@ class GroupCheckMiddleware(BaseMiddleware):
         
         if not admin_service:
             logger.warning("AdminService not found in middleware data")
+            return await handler(event, data)
+        
+        # The admin can always open the group panel, e.g. to enable the bot again
+        if self._is_admin_panel_command(event, data):
             return await handler(event, data)
         
         # Check if group is enabled

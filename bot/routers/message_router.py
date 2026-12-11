@@ -21,7 +21,7 @@ router = Router(name="message_router")
 
 
 @router.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
-async def on_bot_added_to_group(event: ChatMemberUpdated, admin_service: AdminService):
+async def on_bot_added_to_group(event: ChatMemberUpdated, admin_service: AdminService, **kwargs):
     """
     Handle bot being added to a group.
     
@@ -50,6 +50,12 @@ async def on_bot_added_to_group(event: ChatMemberUpdated, admin_service: AdminSe
         )
         
         logger.info(f"Group {chat.id} registered in database")
+        
+        # Ephemeral /admin in the admin's command menu of this group
+        config = kwargs.get("config")
+        if config is not None:
+            from bot.commands import set_admin_group_commands
+            await set_admin_group_commands(event.bot, chat.id, config.admin_id)
         
     except Exception as e:
         logger.error(f"Error handling bot added to group: {e}", exc_info=True)

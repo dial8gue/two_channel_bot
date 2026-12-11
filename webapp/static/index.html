@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="referrer" content="no-referrer">
+  <title>Админка бота</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="title">Админка</div>
+    <div class="summary" id="summary">Загрузка…</div>
+  </header>
+  <nav class="tabs" id="tabs">
+    <button data-tab="settings" class="active">⚙️ Настройки</button>
+    <button data-tab="persona">🎭 Персона</button>
+    <button data-tab="groups">👥 Группы</button>
+    <button data-tab="analyze">📊 Анализ</button>
+    <button data-tab="people">🏷 Люди</button>
+    <button data-tab="stats">📈 Статистика</button>
+  </nav>
+  <main id="view"></main>
+  <div class="toast" id="toast" hidden></div>
+  <script src="static/app.js"></script>
+</body>
+</html>

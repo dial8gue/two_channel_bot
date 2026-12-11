@@ -163,6 +163,10 @@ class OpenAIClient:
             extra={"api_key": self.mask_api_key(self._api_key)},
         )
     
+    def get_api_key(self) -> str:
+        """Return the raw API key (never log or display it)."""
+        return self._api_key
+
     def get_api_key_masked(self) -> str:
         """Return masked current API key (safe for display)."""
         return self.mask_api_key(self._api_key)

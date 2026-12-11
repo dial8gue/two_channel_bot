@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   telegram-bot:
     build: .
@@ -7,4 +5,32 @@ services:
       - .env
     volumes:
       - ./data:/app/data
+    # Mini App API listens on 8080 inside the compose network only (behind Caddy)
+    expose:
+      - "8080"
     restart: unless-stopped
+
+  # HTTPS reverse proxy for the admin Mini App (see deploy/Caddyfile).
+  # Needs WEBAPP_URL in .env; without it the bot does not start the web server.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "8443:8443"
+    environment:
+      # Site address from .env (e.g. example.com:8443), substituted by docker compose;
+      # the rest of .env is not passed to this container
+      - WEBAPP_SITE=${WEBAPP_SITE:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - telegram-bot
+    profiles:
+      - webapp
+
+volumes:
+  caddy_data:
+  caddy_config:

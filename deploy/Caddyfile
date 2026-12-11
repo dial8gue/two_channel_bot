@@ -1,0 +1,24 @@
+# HTTPS for the admin Mini App.
+#
+# The site address comes from WEBAPP_SITE in .env, e.g. example.com:8443.
+# The app is served on a non-standard port when 443 is taken by another
+# service. Let's Encrypt validates the domain over port 80 (HTTP-01);
+# the TLS-ALPN challenge needs port 443 and is disabled.
+{$WEBAPP_SITE} {
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy telegram-bot:8080
+}

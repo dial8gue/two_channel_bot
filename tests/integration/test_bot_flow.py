@@ -239,27 +239,41 @@ class TestBotFlow:
         assert len(messages_after) == 0
     
     @pytest.mark.asyncio
-    async def test_admin_config_flow(self, services):
-        """Test admin configuration management flow."""
-        # Arrange
-        admin_service = services['admin']
-        
-        # Act - Set storage period
-        await admin_service.set_storage_period(72)
-        storage_period = await admin_service.get_storage_period()
-        
-        # Act - Set analysis period
-        await admin_service.set_analysis_period(12)
-        analysis_period = await admin_service.get_analysis_period()
-        
-        # Act - Toggle collection
-        await admin_service.toggle_collection(False)
-        collection_enabled = await admin_service.is_collection_enabled()
-        
-        # Assert
-        assert storage_period == 72
-        assert analysis_period == 12
-        assert collection_enabled is False
+    async def test_admin_config_flow(self, services, repositories, mock_openai_client):
+        """Settings saved from the panel are applied live and restored after restart."""
+        from unittest.mock import MagicMock
+        from services.settings_service import SettingsService, SettingsTargets
+
+        config = MagicMock(
+            analysis_period_hours=24, collection_enabled=True,
+            guest_mode_enabled=False, guest_debounce_seconds=60,
+        )
+
+        def make():
+            return SettingsService(repositories['config'], SettingsTargets(
+                openai_client=mock_openai_client,
+                analysis_service=services['analysis'],
+                message_service=services['message'],
+                config=config,
+            ))
+
+        settings = make()
+        await settings.set("storage_period_hours", 72)
+        await settings.set("analysis_period_hours", 12)
+        await settings.toggle("collection_enabled")
+
+        assert services['message'].storage_period_hours == 72
+        assert services['analysis'].analysis_period_hours == 12
+        assert config.collection_enabled is False
+
+        # Simulate a restart: live values back to .env, then load from the DB
+        services['message'].storage_period_hours = 168
+        config.collection_enabled = True
+        await make().load_all()
+
+        assert services['message'].storage_period_hours == 72
+        assert config.analysis_period_hours == 12
+        assert config.collection_enabled is False
     
     @pytest.mark.asyncio
     async def test_cleanup_old_messages_flow(self, services):

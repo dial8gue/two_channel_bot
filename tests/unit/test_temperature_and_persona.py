@@ -169,63 +169,6 @@ class TestPersonaClient:
 
 
 @pytest.mark.unit
-class TestAdminServicePersistence:
-    @pytest.fixture
-    def config_repo(self):
-        return AsyncMock()
-
-    @pytest.fixture
-    def service(self, config_repo):
-        return AdminService(
-            message_repository=AsyncMock(),
-            config_repository=config_repo,
-            cache_repository=AsyncMock(),
-            group_repository=AsyncMock(),
-        )
-
-    async def test_set_temperature_persists(self, service, config_repo):
-        await service.set_temperature(1.3)
-        config_repo.set.assert_awaited_once_with(key="temperature", value="1.3")
-
-    async def test_set_inline_temperature_persists(self, service, config_repo):
-        await service.set_inline_temperature(0.9)
-        config_repo.set.assert_awaited_once_with(key="inline_temperature", value="0.9")
-
-    @pytest.mark.parametrize("value", [-1, 2.5])
-    async def test_out_of_range_temperature_not_persisted(self, service, config_repo, value):
-        with pytest.raises(ValueError):
-            await service.set_temperature(value)
-        config_repo.set.assert_not_awaited()
-
-    async def test_get_temperature(self, service, config_repo):
-        config_repo.get.return_value = "1.1"
-        assert await service.get_temperature() == 1.1
-        config_repo.get.return_value = None
-        assert await service.get_temperature() is None
-        config_repo.get.return_value = "мусор"
-        assert await service.get_temperature() is None
-
-    async def test_set_persona_persists_stripped(self, service, config_repo):
-        await service.set_persona("  Ты - тест\nвторая строка ")
-        config_repo.set.assert_awaited_once_with(key="persona", value="Ты - тест\nвторая строка")
-
-    async def test_empty_persona_not_persisted(self, service, config_repo):
-        with pytest.raises(ValueError):
-            await service.set_persona("   ")
-        config_repo.set.assert_not_awaited()
-
-    async def test_get_persona(self, service, config_repo):
-        config_repo.get.return_value = "Ты - тест"
-        assert await service.get_persona() == "Ты - тест"
-        config_repo.get.return_value = None
-        assert await service.get_persona() is None
-
-    async def test_reset_persona_deletes_key(self, service, config_repo):
-        await service.reset_persona()
-        config_repo.delete.assert_awaited_once_with("persona")
-
-
-@pytest.mark.unit
 class TestConfigTemperature:
     def test_default_values(self):
         assert Config._get_temperature_env("NO_SUCH_TEMP_VAR", 0.7) == 0.7

@@ -87,6 +87,10 @@ class Config:
     inline_temperature: float = 0.7
     # OpenRouter provider routing: slugs sent as provider.only
     openrouter_providers: List[str] = field(default_factory=list)
+    # Admin Mini App: public HTTPS URL (None = the web server is not started)
+    webapp_url: Optional[str] = None
+    webapp_host: str = "0.0.0.0"
+    webapp_port: int = 8080
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -155,6 +159,11 @@ class Config:
         temperature = cls._get_temperature_env("TEMPERATURE", default=0.7)
         inline_temperature = cls._get_temperature_env("INLINE_TEMPERATURE", default=0.7)
         openrouter_providers = cls.parse_providers(os.getenv("OPENROUTER_PROVIDERS"))
+        webapp_url = (os.getenv("WEBAPP_URL") or "").strip() or None
+        if webapp_url and not webapp_url.startswith("https://"):
+            raise ValueError("WEBAPP_URL must start with https:// (Telegram requires HTTPS)")
+        webapp_host = (os.getenv("WEBAPP_HOST") or "0.0.0.0").strip()
+        webapp_port = cls._get_int_env("WEBAPP_PORT", default=8080)
         # Validate positive values
         cls._validate_positive("MAX_TOKENS", max_tokens)
         cls._validate_positive("INLINE_CONTEXT_MESSAGES", inline_context_messages)
@@ -234,6 +243,9 @@ class Config:
             temperature=temperature,
             inline_temperature=inline_temperature,
             openrouter_providers=openrouter_providers,
+            webapp_url=webapp_url,
+            webapp_host=webapp_host,
+            webapp_port=webapp_port,
         )
     
     @staticmethod
