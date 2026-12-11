@@ -8,12 +8,6 @@ const toastEl = document.getElementById("toast");
 const PERSONA_KEY = "persona";
 const PERSONA_MAX = 2000;
 const PERIODS = [1, 3, 6, 12, 24];
-const PEOPLE_ACTIONS = [
-  ["add", "Добавить алиасы", "@username Катя, Кети"],
-  ["remove", "Удалить алиасы", "@username Кети"],
-  ["clear", "Удалить все алиасы", "@username"],
-  ["gender", "Задать пол", "@username f | m | clear"],
-];
 
 let state = null;
 let currentTab = "settings";
@@ -326,34 +320,154 @@ async function renderAnalyze() {
 
 // ------------------------------------------------------------------ people
 
+const GENDERS = [["f", "♀ Женский"], ["m", "♂ Мужской"], [null, "Не задан"]];
+const GENDER_ICON = { f: "♀", m: "♂" };
+const PEOPLE_LIMIT = 60;
+let peopleQuery = "";
+
+function personMatches(person, needle) {
+  if (!needle) return true;
+  const items = [person.name.replace(/^@/, ""), String(person.user_id), ...person.aliases];
+  return items.some((item) => item.toLowerCase().includes(needle));
+}
+
+function personMeta(person) {
+  const parts = [];
+  if (person.gender) parts.push(GENDER_ICON[person.gender]);
+  parts.push(`${person.message_count} сообщ.`);
+  if (person.aliases.length) parts.push(person.aliases.join(", "));
+  return parts.join(" · ");
+}
+
+function hideBackButton() {
+  if (tg && tg.BackButton) { tg.BackButton.offClick(backToPeople); tg.BackButton.hide(); }
+}
+
+function backToPeople() {
+  hideBackButton();
+  renderPeople();
+}
+
 async function renderPeople() {
-  const people = await api("people");
-  const select = h("select", {}, PEOPLE_ACTIONS.map(([value, label]) => h("option", { value }, label)));
-  const input = h("input", { type: "text", autocomplete: "off" });
-  const result = h("div", { class: "result" });
-  const updatePlaceholder = () => {
-    input.placeholder = PEOPLE_ACTIONS.find(([value]) => value === select.value)[2];
+  hideBackButton();
+  const { people } = await api("people");
+  const search = h("input", {
+    type: "search", value: peopleQuery, autocomplete: "off",
+    placeholder: "@username, имя, алиас или id",
+  });
+  const list = h("div");
+  const drawList = () => {
+    peopleQuery = search.value;
+    const needle = search.value.trim().replace(/^@/, "").toLowerCase();
+    const found = people.filter((p) => personMatches(p, needle));
+    const rows = found.slice(0, PEOPLE_LIMIT).map((person) => h("div", {
+      class: "row person-row",
+      onclick: () => openPerson(person),
+    },
+      h("div", { class: "label" }, person.name),
+      h("div", { class: "value" }, personMeta(person)),
+    ));
+    if (found.length > PEOPLE_LIMIT) {
+      rows.push(h("div", { class: "row muted" }, `И ещё ${found.length - PEOPLE_LIMIT} — уточни поиск.`));
+    }
+    if (!found.length) {
+      const ref = search.value.trim();
+      const canResolve = /^@\w+$/.test(ref) || /^-?\d+$/.test(ref);
+      rows.push(h("div", { class: "row muted" }, "Никого не нашлось."));
+      if (canResolve) {
+        rows.push(h("button", { class: "btn wide", onclick: () => resolveAndOpen(ref) }, `Открыть ${ref}`));
+      }
+    }
+    list.replaceChildren(...rows);
   };
-  select.addEventListener("change", updatePlaceholder);
-  updatePlaceholder();
-  const submit = h("button", { class: "btn" }, "OK");
-  submit.addEventListener("click", () => busy(submit, () => api("people", { action: select.value, args: input.value }))
-    .then((data) => {
-      haptic("success");
-      input.value = "";
-      return renderPeople().then(() => { view.querySelector(".result").textContent = data.result; });
-    })
-    .catch(showError));
+  search.addEventListener("input", drawList);
+  search.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    const ref = search.value.trim();
+    if (/^@\w+$/.test(ref) || /^-?\d+$/.test(ref)) resolveAndOpen(ref);
+  });
+  drawList();
 
   view.replaceChildren(
     h("section", { class: "card" },
-      h("h2", {}, "🏷 Изменить"),
-      h("div", { class: "input-row" }, select),
-      h("div", { class: "input-row" }, input, submit),
-      result,
+      h("h2", {}, `🏷 Люди (${people.length})`),
+      h("div", { class: "desc" }, "Алиасы помогают боту понять, о ком речь, пол — правильно склонять. " +
+        "Найди человека по имени, @username, алиасу или id и нажми на него."),
+      h("div", { class: "input-row" }, search),
+      list,
     ),
-    h("section", { class: "card" }, h("h2", {}, "Алиасы"), h("pre", { class: "list" }, people.aliases)),
-    h("section", { class: "card" }, h("h2", {}, "Пол"), h("pre", { class: "list" }, people.genders)),
+  );
+  if (!("ontouchstart" in window)) search.focus();
+}
+
+async function resolveAndOpen(ref) {
+  try {
+    openPerson(await api("people/resolve?ref=" + encodeURIComponent(ref)));
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function openPerson(person) {
+  if (tg && tg.BackButton) {
+    // openPerson re-renders after every change: avoid stacking handlers
+    tg.BackButton.offClick(backToPeople);
+    tg.BackButton.onClick(backToPeople);
+    tg.BackButton.show();
+  }
+  const base = `people/${person.user_id}/`;
+  const update = (promise, message) => promise
+    .then((updated) => { haptic("success"); if (message) toast(message); openPerson(updated); })
+    .catch(showError);
+
+  const genders = h("div", { class: "chips" }, GENDERS.map(([value, label]) => h("button", {
+    class: "chip" + (person.gender === value ? " current" : ""),
+    disabled: person.gender === value,
+    onclick: (event) => busy(event.currentTarget, () => update(api(base + "gender", { gender: value }), "Пол сохранён")),
+  }, label)));
+
+  const aliases = person.aliases.length
+    ? h("div", { class: "chips" }, person.aliases.map((alias) => h("button", {
+      class: "chip removable",
+      title: "Удалить",
+      onclick: (event) => busy(event.currentTarget,
+        () => update(api(base + "aliases/remove", { alias }), `Удалён «${alias}»`)),
+    }, alias, h("span", { class: "x" }, "✕"))))
+    : h("div", { class: "muted" }, "Алиасов нет.");
+
+  const input = h("input", { type: "text", placeholder: "Катя, Кети, Катюха", autocomplete: "off" });
+  const add = h("button", { class: "btn" }, "Добавить");
+  add.addEventListener("click", () => {
+    if (!input.value.trim()) { showError(new Error("Введи алиасы через запятую")); return; }
+    busy(add, () => update(api(base + "aliases", { aliases: input.value }), "Алиасы сохранены"));
+  });
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") add.click(); });
+
+  const clear = person.aliases.length ? h("button", {
+    class: "link danger-link",
+    onclick: async () => {
+      if (!(await confirmAction(`Удалить все алиасы ${person.name}?`))) return;
+      update(api(base + "aliases/clear", {}), "Алиасы удалены");
+    },
+  }, "🧹 Удалить все алиасы") : null;
+
+  const meta = [`ID ${person.user_id}`, `${person.message_count} сообщ.`];
+  if (person.last_seen) meta.push(`последнее ${person.last_seen}`);
+
+  view.replaceChildren(
+    h("button", { class: "link back-link", onclick: backToPeople }, "← Все люди"),
+    h("section", { class: "card" },
+      h("h2", {}, "👤 " + person.name),
+      h("div", { class: "desc" }, meta.join(" · ")),
+      h("div", { class: "row" }, h("div", { class: "label" }, "Пол"), genders),
+      h("div", { class: "row" },
+        h("div", { class: "label" }, "Алиасы"),
+        h("div", { class: "help" }, "Имена и прозвища, которыми человека называют в чате. Нажми на алиас, чтобы удалить."),
+        aliases,
+        h("div", { class: "input-row" }, input, add),
+        clear,
+      ),
+    ),
   );
 }
 
@@ -414,6 +528,7 @@ const RENDERERS = {
 
 async function showTab(tab) {
   currentTab = tab;
+  hideBackButton();
   for (const button of document.querySelectorAll("#tabs button")) {
     button.classList.toggle("active", button.dataset.tab === tab);
   }
@@ -426,7 +541,7 @@ async function showTab(tab) {
 
 document.getElementById("tabs").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-tab]");
-  if (button && button.dataset.tab !== currentTab) showTab(button.dataset.tab);
+  if (button) showTab(button.dataset.tab);
 });
 
 async function init() {

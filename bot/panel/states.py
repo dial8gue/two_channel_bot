@@ -14,10 +14,14 @@ class Panel(StatesGroup):
     group = State()
     group_leave = State()
     people = State()
-    people_input = State()
+    person = State()
+    person_alias_input = State()
     stats = State()
     clear_db = State()
 
 
 # Windows that wait for a text message from the admin
-INPUT_STATES = frozenset({Panel.input.state, Panel.people_input.state})
+# (the people list takes text as a search query)
+INPUT_STATES = frozenset({
+    Panel.input.state, Panel.people.state, Panel.person_alias_input.state,
+})

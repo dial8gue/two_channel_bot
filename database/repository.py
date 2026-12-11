@@ -496,6 +496,42 @@ class MessageRepository:
             logger.error(f"Failed to count messages: {e}", exc_info=True)
             raise
     
+    async def get_user_directory(self) -> List[dict]:
+        """
+        Get every message author with the latest display name and activity.
+
+        Returns:
+            List of dicts with user_id, username (latest), message_count, last_seen
+        """
+        conn = await self.db_connection.get_connection()
+        # With a single max() aggregate SQLite takes bare columns (username)
+        # from the row holding the maximum, i.e. the latest message
+        cursor = await conn.execute(
+            """
+            SELECT user_id, username, MAX(timestamp) AS last_seen, COUNT(*) AS message_count
+            FROM messages
+            GROUP BY user_id
+            """
+        )
+        return [
+            {
+                "user_id": row["user_id"],
+                "username": row["username"],
+                "message_count": row["message_count"],
+                "last_seen": self._parse_timestamp(row["last_seen"]),
+            }
+            for row in await cursor.fetchall()
+        ]
+
+    @staticmethod
+    def _parse_timestamp(value) -> Optional[datetime]:
+        if value is None or isinstance(value, datetime):
+            return value
+        try:
+            return datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+
     async def get_distinct_chats(self) -> List[dict]:
         """
         Get list of distinct chats with message counts.

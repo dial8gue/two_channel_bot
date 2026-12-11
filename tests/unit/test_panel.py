@@ -17,6 +17,7 @@ from bot.panel import create_panel_router
 from bot.panel import windows
 from database.models import GroupModel
 from openai_client.prompts import DEFAULT_PERSONA
+from tests.unit.test_people_service import FakeRepos
 from tests.unit.test_settings_service import FakeConfigRepo, _targets
 from services.settings_service import SettingsService
 
@@ -73,6 +74,12 @@ def env():
     gender_service.format_list.return_value = "Полы: нет"
     gender_service.handle_command.return_value = "Пол сохранён"
 
+    people = FakeRepos(
+        authors={10: ("@kate", 50), 20: ("Иван", 5)},
+        aliases={10: ["Катя"]},
+        genders={10: "f"},
+    )
+
     mm = MockMessageManager()
     dp = Dispatcher(storage=JsonMemoryStorage())
     dp.include_router(create_panel_router(config, message_manager=mm))
@@ -90,6 +97,7 @@ def env():
         settings_service=settings_service, admin_service=admin_service,
         message_service=message_service, alias_service=alias_service,
         gender_service=gender_service, analysis_service=AsyncMock(), config=config,
+        people_service=people.service(),
     )
     bot = RecordingBot()
     return SimpleNamespace(
@@ -97,7 +105,7 @@ def env():
         stranger=BotClient(dp, user_id=2, chat_id=2, bot=bot),
         mm=mm, repo=repo, settings=settings_service, targets=targets,
         admin_service=admin_service, alias_service=alias_service,
-        gender_service=gender_service, passed=passed, bot=bot, dp=dp,
+        gender_service=gender_service, passed=passed, bot=bot, dp=dp, people=people,
     )
 
 
@@ -258,16 +266,62 @@ class TestPanelScreens:
         env.admin_service.remove_group.assert_awaited_once_with(GROUP_ID)
         assert any(type(call).__name__ == "LeaveChat" for call in env.bot.calls)
 
-    async def test_people_add_aliases(self, env):
+    async def test_people_list_and_search(self, env):
         message = await open_panel(env)
         people = await click_on(env, message, "🏷 Люди")
-        assert "Алиасы: нет" in people.text
-        await click_on(env, people, "➕ Алиасы")
+        texts = [b.text for b in all_buttons(people)]
+        assert "♀ @kate · Катя" in texts and "· Иван" in texts
+        # Most active first
+        assert texts.index("♀ @kate · Катя") < texts.index("· Иван")
 
         env.mm.reset_history()
-        await env.client.send("@kate Катя, Кети")
-        env.alias_service.handle_command.assert_awaited_once_with(action="add", args="@kate Катя, Кети")
-        assert "Алиасы добавлены" in env.mm.last_message().text
+        await env.client.send("ива")
+        found = env.mm.last_message()
+        assert "«ива»: найдено 1" in found.text
+        texts = [b.text for b in all_buttons(found)]
+        assert "· Иван" in texts and "♀ @kate · Катя" not in texts
+        # Search text is consumed by the panel
+        assert env.passed == []
+
+        cleared = await click_on(env, found, "✖️ Сбросить поиск")
+        assert "♀ @kate · Катя" in [b.text for b in all_buttons(cleared)]
+
+    async def test_username_opens_person_and_edit(self, env):
+        message = await open_panel(env)
+        await click_on(env, message, "🏷 Люди")
+        env.mm.reset_history()
+        await env.client.send("@KATE")
+        person = env.mm.last_message()
+        assert "👤 <b>@kate</b>" in person.text and "Пол: женский" in person.text
+        current = next(b for b in all_buttons(person) if b.text == "♀ Женский")
+        assert current.disabled is not None
+
+        person = await click_on(env, person, "♂ Мужской")
+        assert env.people.genders[10] == "m"
+        person = await click_on(env, person, "Не задан")
+        assert 10 not in env.people.genders
+
+        prompt = await click_on(env, person, "➕ Добавить алиасы")
+        assert "через запятую" in prompt.text
+        env.mm.reset_history()
+        await env.client.send("Кети, катя")
+        person = env.mm.last_message()
+        assert env.people.aliases[10] == ["Катя", "Кети"]
+        assert "Алиасы сохранены" in person.text
+
+        person = await click_on(env, person, "✖ Катя")
+        assert env.people.aliases[10] == ["Кети"]
+        await click_on(env, person, "🧹 Удалить все алиасы")
+        assert 10 not in env.people.aliases
+
+    async def test_open_person_from_list(self, env):
+        message = await open_panel(env)
+        people = await click_on(env, message, "🏷 Люди")
+        person = await click_on(env, people, "· Иван")
+        assert "👤 <b>Иван</b>" in person.text and "Алиасы: нет" in person.text
+        assert not any("Удалить все" in b.text for b in all_buttons(person))
+        back = await click_on(env, person, "⬅️ К списку")
+        assert "🏷 <b>Люди</b>" in back.text
 
     async def test_clear_db_needs_confirmation(self, env):
         message = await open_panel(env)

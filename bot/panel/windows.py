@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram_dialog import Dialog, DialogManager, ShowMode, Window
 from aiogram_dialog.widgets.input import MessageInput
 from aiogram_dialog.widgets.kbd import (
-    Button, Column, CopyText, Group, Row, Select, SwitchTo, WebApp,
+    Button, Column, CopyText, Group, Row, ScrollingGroup, Select, SwitchTo, WebApp,
 )
 from aiogram_dialog.widgets.style import StyleCase, EMPTY_STYLE
 from aiogram_dialog.widgets.text import Const, Format
@@ -24,12 +24,10 @@ from bot.panel.states import Panel
 from bot.panel.widgets import (
     DANGER, PRIMARY, STYLE_BY_ITEM, SUCCESS, OptionSelect, esc, short,
 )
-from services.alias_service import ACTION_ADD, ACTION_CLEAR, ACTION_REMOVE
 from services.settings_service import (
     KIND_BOOL, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
     KIND_URL, MAX_PERSONA_LENGTH, SECTIONS, SECTIONS_BY_ID, get_spec, section_specs,
 )
-from utils.user_display import get_user_display_name
 
 
 logger = logging.getLogger(__name__)
@@ -40,15 +38,6 @@ PERSONA_KEY = "persona"
 COPY_TEXT_LIMIT = 256
 LIST_TEXT_LIMIT = 1500
 
-PEOPLE_PROMPTS = {
-    "add": "Пришли пользователя и алиасы через запятую:\n<code>@username Катя, Кети</code>\n"
-           "Вместо @username можно указать числовой id.",
-    "remove": "Пришли пользователя и алиасы, которые нужно удалить:\n<code>@username Кети</code>",
-    "clear": "Пришли пользователя, у которого нужно удалить все алиасы:\n<code>@username</code>",
-    "gender": "Пришли пользователя и пол:\n<code>@username f</code> или <code>@username m</code>, "
-              "<code>clear</code> — сбросить.",
-}
-PEOPLE_ALIAS_ACTIONS = {"add": ACTION_ADD, "remove": ACTION_REMOVE, "clear": ACTION_CLEAR}
 
 
 # ---------------------------------------------------------------------- #
@@ -523,51 +512,144 @@ async def on_group_leave(callback: CallbackQuery, button: Button, manager: Dialo
 # People: aliases and genders                                            #
 # ---------------------------------------------------------------------- #
 
-async def people_getter(dialog_manager: DialogManager, alias_service, gender_service, **_):
-    aliases = await alias_service.format_list()
-    genders = await gender_service.format_list()
+GENDER_ICONS = {"f": "♀", "m": "♂"}
+GENDER_OPTIONS = (("f", "♀ Женский"), ("m", "♂ Мужской"), ("none", "Не задан"))
+
+
+def _person_button(person: Dict[str, Any]) -> str:
+    icon = GENDER_ICONS.get(person["gender"], "·")
+    text = f"{icon} {person['name']}"
+    if person["aliases"]:
+        text += " · " + ", ".join(person["aliases"][:2])
+    return short(text, 48)
+
+
+async def people_getter(dialog_manager: DialogManager, people_service, **_):
+    query = dialog_manager.dialog_data.get("people_query", "")
+    everyone = await people_service.directory()
+    found = people_service.search(everyone, query)
     text = (
-        "🏷 <b>Люди</b>\n\nАлиасы помогают боту понять, о ком речь, "
-        "пол — правильно склонять.\n"
-        f"{_blockquote(aliases)}{_blockquote(genders)}"
-        f"{_pop_flash(dialog_manager)}"
+        f"🏷 <b>Люди</b> ({len(everyone)})\n"
+        "Алиасы помогают боту понять, о ком речь, пол — правильно склонять.\n\n"
+        "Выбери человека из списка или пришли @username, id, часть имени или алиаса.\n"
+        "<i>♀/♂ — пол задан, после точки — алиасы.</i>"
     )
+    if query:
+        text += f"\n\n🔎 «{esc(query)}»: найдено {len(found)}"
+    text += _pop_flash(dialog_manager)
+    items = [{"id": str(p["user_id"]), "text": _person_button(p)} for p in found]
+    return {"text": text, "people": items, "has_query": bool(query)}
+
+
+async def on_person_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    manager.dialog_data["person_id"] = int(item_id)
+    await manager.switch_to(Panel.person)
+
+
+async def on_people_search(message: Message, widget: MessageInput, manager: DialogManager):
+    query = (message.text or "").strip()
+    await _delete_quietly(message)
+    manager.show_mode = ShowMode.EDIT
+    people_service = _data(manager, "people_service")
+    # An exact @username or id opens the person right away
+    if query.startswith("@") or query.lstrip("-").isdigit():
+        user_id = await people_service.resolve(query)
+        if user_id is not None:
+            manager.dialog_data.pop("people_query", None)
+            manager.dialog_data["person_id"] = user_id
+            await manager.switch_to(Panel.person, show_mode=ShowMode.EDIT)
+            return
+    manager.dialog_data["people_query"] = query
+    scroll = manager.find("people_scroll")
+    if scroll is not None:
+        await scroll.set_page(0)
+
+
+async def on_people_search_reset(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data.pop("people_query", None)
+
+
+async def person_getter(dialog_manager: DialogManager, people_service, **_):
+    person = await people_service.get(dialog_manager.dialog_data["person_id"])
+    gender = {"f": "женский", "m": "мужской"}.get(person["gender"], "не задан")
+    last_seen = person["last_seen"].strftime("%d.%m.%Y") if person["last_seen"] else "—"
+    aliases = ", ".join(person["aliases"]) if person["aliases"] else "нет"
+    text = (
+        f"👤 <b>{esc(person['name'])}</b>\n"
+        f"ID: <code>{person['user_id']}</code> · сообщений: {person['message_count']} · "
+        f"последнее: {last_seen}\n\n"
+        f"Пол: {gender}\n"
+        f"Алиасы: {esc(aliases)}"
+    )
+    if person["aliases"]:
+        text += "\n\n<i>Нажми на алиас ниже, чтобы удалить его.</i>"
+    text += _pop_flash(dialog_manager)
+    current_gender = person["gender"] or "none"
+    genders = [
+        {"index": value, "text": label, "current": value == current_gender}
+        for value, label in GENDER_OPTIONS
+    ]
+    alias_items = [{"id": str(i), "text": short(f"✖ {a}", 30)} for i, a in enumerate(person["aliases"])]
+    return {
+        "text": text,
+        "genders": genders,
+        "aliases": alias_items,
+        "has_aliases": bool(person["aliases"]),
+    }
+
+
+async def on_gender_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    user_id = manager.dialog_data["person_id"]
+    await _data(manager, "people_service").set_gender(user_id, None if item_id == "none" else item_id)
+    _set_flash(manager, _ok("Пол сохранён" if item_id != "none" else "Пол сброшен"))
+
+
+async def on_alias_remove(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    people_service = _data(manager, "people_service")
+    user_id = manager.dialog_data["person_id"]
+    person = await people_service.get(user_id)
+    index = int(item_id)
+    if 0 <= index < len(person["aliases"]):
+        alias = person["aliases"][index]
+        await people_service.remove_alias(user_id, alias)
+        _set_flash(manager, f"🗑 Удалён алиас «{esc(alias)}»")
+
+
+async def on_aliases_clear(callback: CallbackQuery, button: Button, manager: DialogManager):
+    await _data(manager, "people_service").clear_aliases(manager.dialog_data["person_id"])
+    _set_flash(manager, _ok("Все алиасы удалены"))
+
+
+async def on_alias_input_start(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data.pop("error", None)
+    await manager.switch_to(Panel.person_alias_input)
+
+
+async def alias_input_getter(dialog_manager: DialogManager, people_service, **_):
+    person = await people_service.get(dialog_manager.dialog_data["person_id"])
+    text = (
+        f"➕ <b>Алиасы для {esc(person['name'])}</b>\n\n"
+        "Пришли имена или прозвища через запятую:\n<code>Катя, Кети, Катюха</code>\n"
+        f"Сейчас: {esc(', '.join(person['aliases']) or 'нет')}"
+    )
+    error = dialog_manager.dialog_data.get("error")
+    if error:
+        text += f"\n\n{_err(error)}"
     return {"text": text}
 
 
-async def on_people_action(callback: CallbackQuery, button: Button, manager: DialogManager):
-    manager.dialog_data["people_action"] = button.widget_id.removeprefix("people_")
-    await manager.switch_to(Panel.people_input)
-
-
-async def people_input_getter(dialog_manager: DialogManager, **_):
-    action = dialog_manager.dialog_data.get("people_action", "add")
-    return {"text": f"🏷 <b>Люди</b>\n\n{PEOPLE_PROMPTS[action]}"}
-
-
-async def on_people_input(message: Message, widget: MessageInput, manager: DialogManager):
-    action = manager.dialog_data.get("people_action", "add")
-    args = (message.text or "").strip()
+async def on_alias_input(message: Message, widget: MessageInput, manager: DialogManager):
+    text = message.text or ""
     await _delete_quietly(message)
     manager.show_mode = ShowMode.EDIT
     try:
-        if action == "gender":
-            result = await _data(manager, "gender_service").handle_command(
-                actor_id=message.from_user.id,
-                actor_name=get_user_display_name(message.from_user),
-                is_admin=True,
-                args=args,
-            )
-        else:
-            result = await _data(manager, "alias_service").handle_command(
-                action=PEOPLE_ALIAS_ACTIONS[action],
-                args=args,
-            )
-        _set_flash(manager, esc(result))
-    except Exception as e:
-        logger.error(f"People action '{action}' failed: {e}", exc_info=True)
-        _set_flash(manager, _err("Не удалось выполнить, подробности в логах."))
-    await manager.switch_to(Panel.people, show_mode=ShowMode.EDIT)
+        await _data(manager, "people_service").add_aliases(manager.dialog_data["person_id"], text)
+    except ValueError as e:
+        manager.dialog_data["error"] = str(e)
+        return
+    manager.dialog_data.pop("error", None)
+    _set_flash(manager, _ok("Алиасы сохранены"))
+    await manager.switch_to(Panel.person, show_mode=ShowMode.EDIT)
 
 
 # ---------------------------------------------------------------------- #
@@ -744,21 +826,44 @@ def create_panel_dialog() -> Dialog:
             state=Panel.group_leave, getter=group_leave_getter,
         ),
         _window(
-            Row(
-                Button(Const("➕ Алиасы"), id="people_add", on_click=on_people_action),
-                Button(Const("➖ Алиасы"), id="people_remove", on_click=on_people_action),
+            MessageInput(on_people_search, content_types=[ContentType.TEXT]),
+            ScrollingGroup(
+                Select(
+                    Format("{item[text]}"), id="person", item_id_getter=lambda x: x["id"],
+                    items="people", on_click=on_person_selected,
+                ),
+                id="people_scroll", width=1, height=8, hide_on_single_page=True,
             ),
-            Row(
-                Button(Const("🧹 Все алиасы"), id="people_clear", on_click=on_people_action),
-                Button(Const("⚧ Пол"), id="people_gender", on_click=on_people_action),
-            ),
+            Button(Const("✖️ Сбросить поиск"), id="people_reset", on_click=on_people_search_reset,
+                   when=F["has_query"]),
             BACK_TO_MAIN,
             state=Panel.people, getter=people_getter,
         ),
         _window(
-            MessageInput(on_people_input, content_types=[ContentType.TEXT]),
-            SwitchTo(Const("⬅️ Отмена"), id="people_cancel", state=Panel.people),
-            state=Panel.people_input, getter=people_input_getter,
+            Group(
+                OptionSelect(
+                    Format("{item[text]}"), id="gender", item_id_getter=lambda x: x["index"],
+                    items="genders", on_click=on_gender_selected,
+                ),
+                width=3,
+            ),
+            Button(Const("➕ Добавить алиасы"), id="alias_add", on_click=on_alias_input_start, style=PRIMARY),
+            Group(
+                Select(
+                    Format("{item[text]}"), id="alias_del", item_id_getter=lambda x: x["id"],
+                    items="aliases", on_click=on_alias_remove,
+                ),
+                width=2,
+            ),
+            Button(Const("🧹 Удалить все алиасы"), id="alias_clear", on_click=on_aliases_clear,
+                   when=F["has_aliases"], style=DANGER),
+            SwitchTo(Const("⬅️ К списку"), id="to_people", state=Panel.people),
+            state=Panel.person, getter=person_getter,
+        ),
+        _window(
+            MessageInput(on_alias_input, content_types=[ContentType.TEXT]),
+            SwitchTo(Const("⬅️ Отмена"), id="alias_cancel", state=Panel.person),
+            state=Panel.person_alias_input, getter=alias_input_getter,
         ),
         _window(
             Button(Const("🔄 Обновить"), id="stats_refresh", on_click=on_refresh),

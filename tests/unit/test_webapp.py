@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from database.models import GroupModel
 from services.settings_service import SettingsService
+from tests.unit.test_people_service import FakeRepos
 from tests.unit.test_settings_service import FakeConfigRepo, _targets
 from webapp import server
 from webapp.auth import AuthError, authenticate
@@ -85,11 +86,7 @@ async def app_env(monkeypatch):
     }
     message_service = AsyncMock()
     message_service.get_available_chats.return_value = [{"chat_id": GROUP_ID, "message_count": 3}]
-    alias_service = AsyncMock()
-    alias_service.format_list.return_value = "алиасы"
-    alias_service.handle_command.return_value = "Добавлено"
-    gender_service = AsyncMock()
-    gender_service.format_list.return_value = "полы"
+    people = FakeRepos(authors={10: ("@kate", 50), 20: ("Иван", 5)}, aliases={10: ["Катя"]})
     started = MagicMock()
     monkeypatch.setattr(server, "start_analysis_in_background", started)
 
@@ -97,13 +94,13 @@ async def app_env(monkeypatch):
         "bot": MagicMock(), "bot_token": BOT_TOKEN, "config": targets.config,
         "settings_service": settings, "admin_service": admin_service,
         "message_service": message_service, "analysis_service": AsyncMock(),
-        "alias_service": alias_service, "gender_service": gender_service,
+        "people_service": people.service(),
     })
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
         yield SimpleNamespace(client=client, targets=targets, repo=repo,
-                              admin_service=admin_service, alias_service=alias_service,
+                              admin_service=admin_service, people=people,
                               started=started)
     finally:
         await client.close()
@@ -225,14 +222,45 @@ class TestApi:
         response = await app_env.client.post("/api/analyze", json={"chat": "all", "hours": 48}, headers=auth())
         assert response.status == 400
 
-    async def test_people(self, app_env):
+    async def test_people_directory(self, app_env):
         data = await (await app_env.client.get("/api/people", headers=auth())).json()
-        assert data == {"aliases": "алиасы", "genders": "полы"}
-        response = await app_env.client.post(
-            "/api/people", json={"action": "add", "args": "@kate Катя"}, headers=auth()
-        )
-        assert (await response.json())["result"] == "Добавлено"
-        app_env.alias_service.handle_command.assert_awaited_once_with(action="add", args="@kate Катя")
+        assert [p["name"] for p in data["people"]] == ["@kate", "Иван"]
+        assert data["people"][0] == {
+            "user_id": 10, "name": "@kate", "message_count": 50,
+            "last_seen": "01.12.2026", "aliases": ["Катя"], "gender": None,
+        }
+
+    async def test_people_resolve(self, app_env):
+        response = await app_env.client.get("/api/people/resolve?ref=@KATE", headers=auth())
+        assert (await response.json())["user_id"] == 10
+        response = await app_env.client.get("/api/people/resolve?ref=@nobody", headers=auth())
+        assert response.status == 404
+
+    async def test_people_editing(self, app_env):
+        client, people = app_env.client, app_env.people
+        response = await client.post("/api/people/10/aliases", json={"aliases": "Кети, катя"}, headers=auth())
+        assert (await response.json())["aliases"] == ["Катя", "Кети"]
+        response = await client.post("/api/people/10/aliases", json={"aliases": " , "}, headers=auth())
+        assert response.status == 400
+
+        response = await client.post("/api/people/10/aliases/remove", json={"alias": "катя"}, headers=auth())
+        assert (await response.json())["aliases"] == ["Кети"]
+        await client.post("/api/people/10/aliases/clear", json={}, headers=auth())
+        assert 10 not in people.aliases
+
+        response = await client.post("/api/people/20/gender", json={"gender": "m"}, headers=auth())
+        assert (await response.json())["gender"] == "m"
+        response = await client.post("/api/people/20/gender", json={"gender": None}, headers=auth())
+        assert (await response.json())["gender"] is None and 20 not in people.genders
+        response = await client.post("/api/people/20/gender", json={"gender": "x"}, headers=auth())
+        assert response.status == 400
+        response = await client.post("/api/people/abc/gender", json={"gender": "m"}, headers=auth())
+        assert response.status == 400
+
+    async def test_people_editing_requires_auth(self, app_env):
+        response = await app_env.client.post("/api/people/10/aliases/clear", json={})
+        assert response.status == 401
+        assert app_env.people.aliases[10] == ["Катя"]
 
     async def test_stats(self, app_env):
         data = await (await app_env.client.get("/api/stats", headers=auth())).json()

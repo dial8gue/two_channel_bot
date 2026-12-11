@@ -173,3 +173,18 @@ pre.list {
   max-width: 90%;
   z-index: 10;
 }
+
+input[type=search] {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.person-row { cursor: pointer; }
+.person-row:active { opacity: 0.6; }
+.chip.removable .x { margin-left: 6px; color: var(--hint); }
+.back-link { margin: 0 4px 10px; }

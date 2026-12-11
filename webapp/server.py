@@ -13,7 +13,6 @@ from aiohttp import web
 
 from bot.analysis_sender import start_analysis_in_background
 from bot.group_actions import leave_group
-from services.alias_service import ACTION_ADD, ACTION_CLEAR, ACTION_REMOVE
 from services.settings_service import SECTIONS, SETTINGS_BY_KEY, section_specs
 from webapp.auth import AuthError, authenticate
 
@@ -22,7 +21,6 @@ logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 ANALYSIS_MAX_HOURS = 24
-PEOPLE_ALIAS_ACTIONS = {"add": ACTION_ADD, "remove": ACTION_REMOVE, "clear": ACTION_CLEAR}
 
 DEPS = web.AppKey("deps", dict)
 
@@ -250,32 +248,69 @@ async def get_stats(request: web.Request) -> web.Response:
     return web.json_response(stats)
 
 
+def _person_json(person: Dict[str, Any]) -> Dict[str, Any]:
+    last_seen = person.get("last_seen")
+    return {
+        "user_id": person["user_id"],
+        "name": person["name"],
+        "message_count": person["message_count"],
+        "last_seen": last_seen.strftime("%d.%m.%Y") if last_seen else None,
+        "aliases": person["aliases"],
+        "gender": person["gender"],
+    }
+
+
+def _user_id(request: web.Request) -> int:
+    try:
+        return int(request.match_info["user_id"])
+    except ValueError:
+        raise web.HTTPBadRequest(text='{"error": "Некорректный id"}', content_type="application/json")
+
+
 async def get_people(request: web.Request) -> web.Response:
-    deps = _deps(request)
-    return web.json_response({
-        "aliases": await deps["alias_service"].format_list(),
-        "genders": await deps["gender_service"].format_list(),
-    })
+    people = await _deps(request)["people_service"].directory()
+    return web.json_response({"people": [_person_json(p) for p in people]})
 
 
-async def people_action(request: web.Request) -> web.Response:
-    deps = _deps(request)
+async def resolve_person(request: web.Request) -> web.Response:
+    """Find a person by @username or id typed in the search box."""
+    people_service = _deps(request)["people_service"]
+    user_id = await people_service.resolve(request.query.get("ref", ""))
+    if user_id is None:
+        return _error("Пользователь не найден: его нет среди сохранённых сообщений", status=404)
+    return web.json_response(_person_json(await people_service.get(user_id)))
+
+
+async def add_aliases(request: web.Request) -> web.Response:
     body = await _json(request)
-    action = body.get("action")
-    args = str(body.get("args") or "").strip()
-    if not args:
-        return _error("Укажи пользователя")
-    if action == "gender":
-        result = await deps["gender_service"].handle_command(
-            actor_id=request["user_id"], actor_name="admin", is_admin=True, args=args,
-        )
-    elif action in PEOPLE_ALIAS_ACTIONS:
-        result = await deps["alias_service"].handle_command(
-            action=PEOPLE_ALIAS_ACTIONS[action], args=args,
-        )
-    else:
-        return _error("Неизвестное действие")
-    return web.json_response({"result": result})
+    try:
+        person = await _deps(request)["people_service"].add_aliases(_user_id(request), str(body.get("aliases") or ""))
+    except ValueError as e:
+        return _error(str(e))
+    return web.json_response(_person_json(person))
+
+
+async def remove_alias(request: web.Request) -> web.Response:
+    body = await _json(request)
+    alias = str(body.get("alias") or "")
+    if not alias:
+        return _error("Не указан алиас")
+    person = await _deps(request)["people_service"].remove_alias(_user_id(request), alias)
+    return web.json_response(_person_json(person))
+
+
+async def clear_aliases(request: web.Request) -> web.Response:
+    person = await _deps(request)["people_service"].clear_aliases(_user_id(request))
+    return web.json_response(_person_json(person))
+
+
+async def set_gender(request: web.Request) -> web.Response:
+    body = await _json(request)
+    try:
+        person = await _deps(request)["people_service"].set_gender(_user_id(request), body.get("gender"))
+    except ValueError as e:
+        return _error(str(e))
+    return web.json_response(_person_json(person))
 
 
 # ---------------------------------------------------------------------- #
@@ -289,7 +324,7 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     Args:
         deps: bot, bot_token, config and the services used by the handlers
             (settings_service, admin_service, message_service, analysis_service,
-            alias_service, gender_service).
+            people_service).
     """
     app = web.Application(middlewares=[security_headers, auth_middleware], client_max_size=64 * 1024)
     app[DEPS] = deps
@@ -306,7 +341,11 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     app.router.add_post("/api/analyze", run_analysis)
     app.router.add_get("/api/stats", get_stats)
     app.router.add_get("/api/people", get_people)
-    app.router.add_post("/api/people", people_action)
+    app.router.add_get("/api/people/resolve", resolve_person)
+    app.router.add_post("/api/people/{user_id}/aliases", add_aliases)
+    app.router.add_post("/api/people/{user_id}/aliases/remove", remove_alias)
+    app.router.add_post("/api/people/{user_id}/aliases/clear", clear_aliases)
+    app.router.add_post("/api/people/{user_id}/gender", set_gender)
     return app
 
 

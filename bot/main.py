@@ -29,6 +29,7 @@ from services.analysis_service import AnalysisService
 from services.admin_service import AdminService
 from services.gender_service import GenderService
 from services.alias_service import AliasService
+from services.people_service import PeopleService
 from services.settings_service import SettingsService, SettingsTargets
 from openai_client.client import OpenAIClient
 from utils.cache_manager import CacheManager
@@ -164,6 +165,7 @@ async def main() -> None:
 
         gender_service = GenderService(user_gender_repository)
         alias_service = AliasService(user_alias_repository)
+        people_service = PeopleService(message_repository, user_alias_repository, user_gender_repository)
         
         admin_service = AdminService(
             message_repository=message_repository,
@@ -199,6 +201,7 @@ async def main() -> None:
         )
         # Bot id comes from the token: the bot's saved answers are labelled in prompts
         openai_client.bot_user_id = bot.id
+        people_service.excluded_user_ids.add(bot.id)
         
         dp = Dispatcher()
         
@@ -237,6 +240,7 @@ async def main() -> None:
         dp['settings_service'] = settings_service
         dp['gender_service'] = gender_service
         dp['alias_service'] = alias_service
+        dp['people_service'] = people_service
         dp['openai_client'] = openai_client
         dp['debounce_manager'] = debounce_manager
         dp['config'] = config
@@ -261,8 +265,7 @@ async def main() -> None:
                     "admin_service": admin_service,
                     "message_service": message_service,
                     "analysis_service": analysis_service,
-                    "alias_service": alias_service,
-                    "gender_service": gender_service,
+                    "people_service": people_service,
                 },
                 host=config.webapp_host,
                 port=config.webapp_port,
