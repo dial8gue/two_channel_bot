@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable, Dict
 from aiohttp import web
 
 from bot.analysis_sender import start_analysis_in_background
+from bot.group_actions import leave_group
 from services.alias_service import ACTION_ADD, ACTION_CLEAR, ACTION_REMOVE
 from services.settings_service import SECTIONS, SETTINGS_BY_KEY, section_specs
 from webapp.auth import AuthError, authenticate
@@ -171,6 +172,41 @@ async def toggle_group(request: web.Request) -> web.Response:
     return web.json_response({"chat_id": chat_id, "enabled": not enabled})
 
 
+async def leave_group_handler(request: web.Request) -> web.Response:
+    deps = _deps(request)
+    try:
+        chat_id = int(request.match_info["chat_id"])
+    except ValueError:
+        return _error("Некорректный chat_id")
+    body = await _json(request)
+    if body.get("confirm") is not True:
+        return _error("Нужно подтверждение")
+    if await deps["admin_service"].get_group(chat_id) is None:
+        return _error("Группа не найдена", status=404)
+    try:
+        await leave_group(deps["bot"], deps["admin_service"], chat_id)
+    except Exception as e:
+        logger.error(f"Failed to leave group {chat_id}: {e}", exc_info=True)
+        return _error("Не удалось покинуть группу", status=502)
+    logger.info("Group left from Mini App", extra={"chat_id": chat_id, "admin_id": request["user_id"]})
+    return web.json_response({"left": True})
+
+
+async def clear_sticker_cache(request: web.Request) -> web.Response:
+    from bot.routers.ask_router import clear_media_description_cache
+
+    return web.json_response({"cleared": clear_media_description_cache()})
+
+
+async def clear_database(request: web.Request) -> web.Response:
+    body = await _json(request)
+    if body.get("confirm") is not True:
+        return _error("Нужно подтверждение")
+    await _deps(request)["admin_service"].clear_database()
+    logger.info("Database cleared from Mini App", extra={"admin_id": request["user_id"]})
+    return web.json_response({"cleared": True})
+
+
 async def run_analysis(request: web.Request) -> web.Response:
     deps = _deps(request)
     body = await _json(request)
@@ -264,6 +300,9 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     app.router.add_post("/api/settings/{key}/reset", reset_setting)
     app.router.add_get("/api/groups", get_groups)
     app.router.add_post("/api/groups/{chat_id}/toggle", toggle_group)
+    app.router.add_post("/api/groups/{chat_id}/leave", leave_group_handler)
+    app.router.add_post("/api/maintenance/clear_sticker_cache", clear_sticker_cache)
+    app.router.add_post("/api/maintenance/clear_db", clear_database)
     app.router.add_post("/api/analyze", run_analysis)
     app.router.add_get("/api/stats", get_stats)
     app.router.add_get("/api/people", get_people)

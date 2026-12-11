@@ -4,9 +4,8 @@ Windows of the admin panel.
 Setting screens are generated from the registry in services/settings_service.py:
 a new SettingSpec shows up in its section without changes here.
 """
-import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from aiogram import Bot, F
 from aiogram.enums import ContentType, ParseMode
@@ -20,6 +19,7 @@ from aiogram_dialog.widgets.style import StyleCase, EMPTY_STYLE
 from aiogram_dialog.widgets.text import Const, Format
 
 from bot.analysis_sender import start_analysis_in_background
+from bot.group_actions import leave_group
 from bot.panel.states import Panel
 from bot.panel.widgets import (
     DANGER, PRIMARY, STYLE_BY_ITEM, SUCCESS, OptionSelect, esc, short,
@@ -510,14 +510,7 @@ async def on_group_leave(callback: CallbackQuery, button: Button, manager: Dialo
     admin_service = _data(manager, "admin_service")
     chat_id = manager.dialog_data["chat_id"]
     try:
-        try:
-            await bot.send_message(chat_id, "Я ливаю отсюда! Вопросы к моему разработчику.")
-            await asyncio.sleep(1)
-        except Exception as e:
-            logger.warning(f"Failed to send goodbye message to group {chat_id}: {e}")
-        await bot.leave_chat(chat_id)
-        await admin_service.remove_group(chat_id)
-        logger.info(f"Bot left group {chat_id}", extra={"admin_id": callback.from_user.id})
+        await leave_group(bot, admin_service, chat_id)
         _set_flash(manager, _ok("Бот покинул группу"))
         await manager.switch_to(Panel.groups)
     except Exception as e:

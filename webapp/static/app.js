@@ -269,11 +269,21 @@ async function renderGroups() {
           .catch((error) => { input.checked = !input.checked; showError(error); })
           .finally(() => { input.disabled = false; });
       });
+      const leave = h("button", { class: "link danger-link" }, "🚪 Покинуть группу");
+      leave.addEventListener("click", async () => {
+        const question = `Выйти из «${group.title}»? Бот напишет прощание и удалит сообщения группы из базы.`;
+        if (!(await confirmAction(question))) return;
+        busy(leave, () => api(`groups/${group.chat_id}/leave`, { confirm: true }))
+          .then(() => { haptic("success"); toast("Бот покинул группу"); return renderGroups(); })
+          .catch(showError);
+      });
       return h("div", { class: "row" },
         h("div", { class: "row-head" },
           h("div", {}, h("div", { class: "label" }, group.title), h("div", { class: "value" }, `${group.messages} сообщ. · ${group.chat_id}`)),
           h("label", { class: "switch" }, input, h("span")),
-        ));
+        ),
+        leave,
+      );
     }),
   ));
 }
@@ -364,7 +374,30 @@ async function renderStats() {
       h("h2", {}, "По чатам"),
       stats.chats.map((c) => line(c.title, c.messages)),
     ) : null,
-    h("p", { class: "muted" }, "Очистка базы и выход из групп — в панели в чате с ботом (/admin)."),
+    maintenanceCard(),
+  );
+}
+
+function maintenanceCard() {
+  const stickers = h("button", { class: "btn secondary wide" }, "🧹 Очистить кеш стикеров и GIF");
+  stickers.addEventListener("click", () => busy(stickers, () => api("maintenance/clear_sticker_cache", {}))
+    .then((data) => { haptic("success"); toast(`Кеш очищен, записей: ${data.cleared}`); })
+    .catch(showError));
+
+  const clearDb = h("button", { class: "btn danger wide" }, "🗑 Очистить базу");
+  clearDb.addEventListener("click", async () => {
+    const question = "Удалить все сохранённые сообщения и кеш анализа? " +
+      "Настройки, группы, алиасы и полы останутся. Действие необратимо.";
+    if (!(await confirmAction(question))) return;
+    busy(clearDb, () => api("maintenance/clear_db", { confirm: true }))
+      .then(() => { haptic("success"); toast("База очищена"); return Promise.all([renderStats(), loadState()]); })
+      .catch(showError);
+  });
+
+  return h("section", { class: "card" },
+    h("h2", {}, "🛠 Обслуживание"),
+    h("div", { class: "desc" }, "Кеш стикеров хранит описания стикеров и GIF, чтобы не распознавать их повторно."),
+    stickers, clearDb,
   );
 }
 

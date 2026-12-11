@@ -75,6 +75,7 @@ body {
   margin-left: 6px;
   vertical-align: middle;
 }
+.link.danger-link { color: var(--danger); margin-top: 6px; }
 .link {
   background: none;
   border: none;

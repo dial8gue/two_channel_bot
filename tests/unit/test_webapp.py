@@ -172,6 +172,50 @@ class TestApi:
         assert (await response.json())["enabled"] is False
         app_env.admin_service.toggle_group.assert_awaited_once_with(GROUP_ID, enabled=False)
 
+    async def test_leave_group_needs_confirmation(self, app_env, monkeypatch):
+        left = AsyncMock()
+        monkeypatch.setattr(server, "leave_group", left)
+        response = await app_env.client.post(f"/api/groups/{GROUP_ID}/leave", json={}, headers=auth())
+        assert response.status == 400
+        left.assert_not_awaited()
+
+        response = await app_env.client.post(
+            f"/api/groups/{GROUP_ID}/leave", json={"confirm": True}, headers=auth()
+        )
+        assert response.status == 200
+        assert left.await_args.args[2] == GROUP_ID
+
+    async def test_leave_group_failure(self, app_env, monkeypatch):
+        monkeypatch.setattr(server, "leave_group", AsyncMock(side_effect=RuntimeError("no")))
+        response = await app_env.client.post(
+            f"/api/groups/{GROUP_ID}/leave", json={"confirm": True}, headers=auth()
+        )
+        assert response.status == 502
+
+    async def test_leave_unknown_group(self, app_env):
+        app_env.admin_service.get_group.return_value = None
+        response = await app_env.client.post("/api/groups/-1/leave", json={"confirm": True}, headers=auth())
+        assert response.status == 404
+
+    async def test_clear_db_needs_confirmation(self, app_env):
+        response = await app_env.client.post("/api/maintenance/clear_db", json={"confirm": "yes"}, headers=auth())
+        assert response.status == 400
+        app_env.admin_service.clear_database.assert_not_awaited()
+        response = await app_env.client.post("/api/maintenance/clear_db", json={"confirm": True}, headers=auth())
+        assert response.status == 200
+        app_env.admin_service.clear_database.assert_awaited_once()
+
+    async def test_clear_sticker_cache(self, app_env, monkeypatch):
+        import bot.routers.ask_router as ask_router
+        monkeypatch.setattr(ask_router, "clear_media_description_cache", lambda: 7)
+        response = await app_env.client.post("/api/maintenance/clear_sticker_cache", json={}, headers=auth())
+        assert (await response.json()) == {"cleared": 7}
+
+    async def test_maintenance_requires_auth(self, app_env):
+        response = await app_env.client.post("/api/maintenance/clear_db", json={"confirm": True})
+        assert response.status == 401
+        app_env.admin_service.clear_database.assert_not_awaited()
+
     async def test_analyze(self, app_env):
         response = await app_env.client.post("/api/analyze", json={"chat": GROUP_ID, "hours": 6}, headers=auth())
         assert response.status == 200
