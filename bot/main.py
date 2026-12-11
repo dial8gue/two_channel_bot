@@ -31,6 +31,7 @@ from services.alias_service import AliasService
 from openai_client.client import OpenAIClient
 from utils.cache_manager import CacheManager
 from utils.debounce_manager import DebounceManager
+from bot.routers.migration_router import router as migration_router
 from bot.routers.message_router import router as message_router
 from bot.routers.reaction_router import router as reaction_router
 from bot.routers.admin_router import create_admin_router
@@ -370,6 +371,9 @@ async def main() -> None:
         
         # Register routers
         logger.info("Registering routers...")
+        # Migration router goes first: its service messages would otherwise
+        # be swallowed by message_router (and its collection middleware)
+        dp.include_router(migration_router)
         dp.include_router(message_router)
         dp.include_router(reaction_router)
         

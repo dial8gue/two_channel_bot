@@ -1142,3 +1142,53 @@ class AdminService:
         except Exception as e:
             logger.error(f"Failed to remove group: {e}", exc_info=True)
             raise
+
+    async def migrate_group(self, old_chat_id: int, new_chat_id: int, title: str) -> None:
+        """
+        Move a group to a new chat_id after Telegram's group -> supergroup migration.
+
+        Transfers messages and the enabled/disabled state to the new id and
+        removes the old group record. Safe to call more than once (Telegram
+        sends both migrate_to and migrate_from service messages).
+
+        Args:
+            old_chat_id: Chat ID of the original group
+            new_chat_id: Chat ID of the new supergroup
+            title: Group title
+        """
+        try:
+            from database.models import GroupModel
+
+            old_group = await self.group_repository.get(old_chat_id)
+            new_group = await self.group_repository.get(new_chat_id)
+
+            moved = await self.message_repository.move_to_chat(old_chat_id, new_chat_id)
+
+            if old_group is not None:
+                is_enabled = old_group.is_enabled
+                added_at = old_group.added_at
+            elif new_group is not None:
+                is_enabled = new_group.is_enabled
+                added_at = new_group.added_at
+            else:
+                is_enabled = True
+                added_at = datetime.now()
+
+            await self.group_repository.add_or_update(GroupModel(
+                chat_id=new_chat_id,
+                title=title,
+                is_enabled=is_enabled,
+                added_at=added_at,
+            ))
+
+            if old_group is not None:
+                await self.group_repository.delete(old_chat_id)
+
+            logger.info(
+                f"Group migrated {old_chat_id} -> {new_chat_id} ({title}), "
+                f"messages moved: {moved}, enabled: {is_enabled}"
+            )
+
+        except Exception as e:
+            logger.error(f"Failed to migrate group {old_chat_id} -> {new_chat_id}: {e}", exc_info=True)
+            raise

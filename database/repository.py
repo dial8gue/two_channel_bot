@@ -583,6 +583,49 @@ class MessageRepository:
             await conn.rollback()
             raise
 
+    async def move_to_chat(self, old_chat_id: int, new_chat_id: int) -> int:
+        """
+        Move all messages from one chat_id to another.
+
+        Used when Telegram migrates a group to a supergroup and the chat
+        gets a new id. Messages whose (message_id, new_chat_id) already
+        exist in the target chat are dropped instead of overwriting.
+
+        Args:
+            old_chat_id: Previous Telegram chat ID
+            new_chat_id: New Telegram chat ID
+
+        Returns:
+            Number of moved messages
+        """
+        conn = await self.db_connection.get_connection()
+
+        try:
+            cursor = await conn.execute(
+                "UPDATE OR IGNORE messages SET chat_id = ? WHERE chat_id = ?",
+                (new_chat_id, old_chat_id)
+            )
+            moved_count = cursor.rowcount
+            # Leftovers are duplicates of messages already in the new chat
+            await conn.execute(
+                "DELETE FROM messages WHERE chat_id = ?",
+                (old_chat_id,)
+            )
+            await conn.commit()
+
+            logger.info(
+                f"Moved {moved_count} messages from chat {old_chat_id} to {new_chat_id}"
+            )
+            return moved_count
+
+        except Exception as e:
+            logger.error(
+                f"Failed to move messages from chat {old_chat_id} to {new_chat_id}: {e}",
+                exc_info=True
+            )
+            await conn.rollback()
+            raise
+
 
 class ConfigRepository:
     """Repository for configuration-related database operations."""

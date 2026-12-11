@@ -36,6 +36,11 @@ class GroupCheckMiddleware(BaseMiddleware):
         # Only check for group messages
         if event.chat.type not in [ChatType.GROUP, ChatType.SUPERGROUP]:
             return await handler(event, data)
+
+        # Migration service messages must be handled even in disabled groups,
+        # otherwise the stale chat_id stays in the database
+        if event.migrate_to_chat_id or event.migrate_from_chat_id:
+            return await handler(event, data)
         
         # Get admin service from data
         admin_service: AdminService = data.get('admin_service')
