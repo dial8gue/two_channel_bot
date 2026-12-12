@@ -385,6 +385,14 @@ SETTINGS: List[SettingSpec] = [
         unit="сообщ.", presets=(10, 20, 40, 80), min_value=1, max_value=500,
     ),
     SettingSpec(
+        key="threads_quote_context", label="Контекст цитаты", section="threads", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_quote_context"),
+        setter=_set_attr("config", "threads_quote_context"),
+        help="Если собеседник отвечает на сообщение старше истории, добавить столько сообщений "
+             "до и после него. 0 — только сама цитата.",
+        unit="сообщ.", presets=(0, 3, 5, 10), min_value=0, max_value=50,
+    ),
+    SettingSpec(
         key="threads_auto_title", label="Названия тем", section="threads", kind=KIND_BOOL,
         getter=lambda t: bool(_cfg(t, "threads_auto_title")),
         setter=_set_attr("config", "threads_auto_title"),

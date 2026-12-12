@@ -277,8 +277,14 @@ class ThreadService:
         limit = int(self._cfg("threads_history_messages"))
         return await self.threads.last_messages(chat_id, thread_id, limit)
 
-    async def build_dialog(self, chat_id: int, thread_id: int, user_content: str) -> List[Dict[str, str]]:
-        """History of the thread plus the new user turn, in the chat completions format."""
+    async def build_dialog(self, chat_id: int, thread_id: int, user_content: str,
+                           quote_context: Optional[str] = None) -> List[Dict[str, str]]:
+        """
+        History of the thread plus the new user turn, in the chat completions format.
+
+        ``quote_context`` (see ``quote_context``) is put before the new message
+        for this request only; it is not stored in the history.
+        """
         turns = [
             {"role": item.role, "content": item.content}
             for item in await self.history(chat_id, thread_id)
@@ -286,8 +292,47 @@ class ThreadService:
         # The window may start with an answer: the model expects a user turn first
         while turns and turns[0]["role"] != "user":
             turns.pop(0)
+        if quote_context:
+            user_content = f"{quote_context}\n\n{user_content}"
         turns.append({"role": "user", "content": user_content})
         return turns
+
+    async def quote_context(self, chat_id: int, thread_id: int, message_id: int) -> Optional[str]:
+        """
+        Earlier part of the dialog around a quoted message that is older than the
+        history window: ``threads_quote_context`` messages before and after it.
+
+        None when the setting is 0, the message is not stored any more, or it is
+        already inside the window.
+        """
+        count = int(self._cfg("threads_quote_context") or 0)
+        if count <= 0:
+            return None
+        entry = await self.threads.find_by_message_id(chat_id, thread_id, message_id)
+        if entry is None:
+            return None
+        window = await self.history(chat_id, thread_id)
+        window_start = window[0].id if window else None
+        if window_start is not None and entry.id >= window_start:
+            return None
+        around = await self.threads.messages_around(chat_id, thread_id, entry.id, count, count)
+        if window_start is not None:
+            around = [item for item in around if item.id < window_start]
+        if not around:
+            return None
+        lines = []
+        for item in around:
+            author = "Ты" if item.role == "assistant" else "Собеседник"
+            text = item.content.strip()
+            if len(text) > QUOTE_LIMIT:
+                text = text[:QUOTE_LIMIT].rstrip() + "…"
+            mark = " (← на это сообщение отвечает собеседник)" if item.id == entry.id else ""
+            lines.append(f"{author}{mark}: {text}")
+        return (
+            "[Более ранняя часть вашего диалога вокруг цитаты, только для понимания контекста]\n"
+            + "\n\n".join(lines)
+            + "\n[Конец более ранней части]"
+        )
 
     async def find_message(self, chat_id: int, thread_id: int, message_id: int) -> Optional[ThreadMessageModel]:
         """History entry of a Telegram message (e.g. a part of a long answer)."""

@@ -338,7 +338,12 @@ async def handle_thread_message(
                 )
             quote, quote_is_bot = await extract_quote(message, thread_service, chat_id, thread_key)
             content = build_user_content(question, quote, quote_is_bot, image_description)
-            dialog = await thread_service.build_dialog(chat_id, thread_key, content)
+            reply = _real_reply(message)
+            quote_context = (
+                await thread_service.quote_context(chat_id, thread_key, reply.message_id)
+                if reply is not None else None
+            )
+            dialog = await thread_service.build_dialog(chat_id, thread_key, content, quote_context)
             extra = {"overrides": overrides} if overrides else {}
             try:
                 answer, tokens = await openai_client.answer_in_thread(dialog, **extra)

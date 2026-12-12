@@ -100,6 +100,8 @@ class Config:
     threads_access: str = "allowlist"  # admin | allowlist | all
     threads_access_requests: bool = True
     threads_history_messages: int = 20
+    # Messages before and after a quoted one older than the history window; 0 = off
+    threads_quote_context: int = 5
     threads_auto_title: bool = True
     threads_retention_days: int = 30
     # Limits for everyone except the admin; 0 = no limit
@@ -195,6 +197,9 @@ class Config:
         threads_history_messages = cls._get_int_env(
             "THREADS_HISTORY_MESSAGES", default=cls.threads_history_messages
         )
+        threads_quote_context = cls._get_int_env("THREADS_QUOTE_CONTEXT", default=cls.threads_quote_context)
+        if threads_quote_context < 0:
+            raise ValueError(f"Parameter 'THREADS_QUOTE_CONTEXT' must not be negative, got: {threads_quote_context}")
         threads_auto_title = cls._get_bool_env("THREADS_AUTO_TITLE", default=cls.threads_auto_title)
         threads_retention_days = cls._get_int_env(
             "THREADS_RETENTION_DAYS", default=cls.threads_retention_days
@@ -305,6 +310,7 @@ class Config:
             threads_access=threads_access,
             threads_access_requests=threads_access_requests,
             threads_history_messages=threads_history_messages,
+            threads_quote_context=threads_quote_context,
             threads_auto_title=threads_auto_title,
             threads_retention_days=threads_retention_days,
             threads_user_debounce_seconds=threads_user_debounce_seconds,

@@ -595,6 +595,11 @@ EN = {
     "История": "History",
     "Сколько последних сообщений темы отправлять модели. Больше — дороже каждый ответ.":
         "How many recent messages of the topic are sent to the model. More makes every answer pricier.",
+    "Контекст цитаты": "Quote context",
+    "Если собеседник отвечает на сообщение старше истории, добавить столько сообщений "
+    "до и после него. 0 — только сама цитата.":
+        "When the user replies to a message older than the history, add this many messages "
+        "before and after it. 0 means only the quote itself.",
     "Названия тем": "Topic names",
     "После первого ответа переименовать тему по смыслу, если имя дал Telegram.":
         "After the first answer, give the topic a meaningful name if Telegram named it.",

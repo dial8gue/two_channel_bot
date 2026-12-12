@@ -35,7 +35,8 @@ TOPIC = 42
 def _config(**overrides):
     values = dict(
         admin_id=ADMIN, timezone=None, threads_enabled=True, threads_access="allowlist",
-        threads_access_requests=True, threads_history_messages=20, threads_auto_title=True,
+        threads_access_requests=True, threads_history_messages=20, threads_quote_context=2,
+        threads_auto_title=True,
         threads_retention_days=30, threads_user_debounce_seconds=0,
         threads_user_daily_requests=0, threads_user_daily_tokens=0,
     )
@@ -184,6 +185,50 @@ class TestHistory:
         ]
         # Other topics are separate dialogs
         assert await service.build_dialog(USER, TOPIC + 1, "x") == [{"role": "user", "content": "x"}]
+
+    async def _long_dialog(self, service, config):
+        """10 exchanges: user message ids 100+i, answers 200+i; window of the last 4 messages."""
+        config.threads_history_messages = 4
+        for i in range(10):
+            await service.save_exchange(USER, TOPIC, f"вопрос {i}", [100 + i], f"ответ {i}", [200 + i])
+
+    async def test_quote_context_around_old_message(self, service, config):
+        await self._long_dialog(service, config)
+        context = await service.quote_context(USER, TOPIC, 203)
+        # 2 messages before and 2 after "ответ 3"
+        assert context.split("\n")[1] == "Ты: ответ 2"
+        assert "Собеседник: вопрос 3" in context
+        assert "Ты (← на это сообщение отвечает собеседник): ответ 3" in context
+        assert "Собеседник: вопрос 4" in context and "Ты: ответ 4" in context
+        assert "вопрос 2" not in context and "вопрос 5" not in context
+
+    async def test_quote_context_does_not_repeat_the_window(self, service, config):
+        await self._long_dialog(service, config)
+        # "ответ 7" is just before the window (вопрос 8 .. ответ 9): the window is not repeated
+        context = await service.quote_context(USER, TOPIC, 207)
+        assert "ответ 7" in context and "вопрос 7" in context and "ответ 6" in context
+        assert "вопрос 8" not in context
+
+    async def test_no_quote_context(self, service, config):
+        await self._long_dialog(service, config)
+        assert await service.quote_context(USER, TOPIC, 209) is None   # inside the window
+        assert await service.quote_context(USER, TOPIC, 5) is None     # not stored
+        config.threads_quote_context = 0
+        assert await service.quote_context(USER, TOPIC, 203) is None
+
+    async def test_quote_context_only_in_the_request(self, service, config):
+        await self._long_dialog(service, config)
+        bot, client = _bot(), _client()
+        message = _message(bot, "напомни, о чём это было?", user_id=USER,
+                           reply=_reply(BOT_ID, "ответ 3", 203))
+        await service.set_user_status(USER, ALLOWED)
+        await handle_thread_message(message, "напомни, о чём это было?", service, client,
+                                    _settings(), config)
+        last = client.answer_in_thread.call_args.args[0][-1]["content"]
+        assert last.startswith("[Более ранняя часть вашего диалога вокруг цитаты")
+        assert last.endswith("[Цитата из твоего ответа]\n«ответ 3»\n\nнапомни, о чём это было?")
+        stored = (await service.history(USER, TOPIC))[-2].content
+        assert stored == "[Цитата из твоего ответа]\n«ответ 3»\n\nнапомни, о чём это было?"
 
     async def test_find_part_of_long_answer(self, service):
         await service.save_exchange(USER, TOPIC, "вопрос", [10], "длинный ответ", [11, 12])

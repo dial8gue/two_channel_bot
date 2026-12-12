@@ -255,6 +255,32 @@ class ThreadRepository:
             message_ids=_ids_from_db(row["message_ids"]), created_at=_dt(row["created_at"]),
         )
 
+    async def messages_around(
+        self, chat_id: int, thread_id: int, entry_id: int, before: int, after: int
+    ) -> List[ThreadMessageModel]:
+        """The entry with ``before`` messages before it and ``after`` after it, oldest first."""
+        conn = await self.db_connection.get_connection()
+        columns = "id, role, content, message_ids, created_at"
+        cursor = await conn.execute(
+            f"SELECT {columns} FROM thread_messages WHERE chat_id = ? AND thread_id = ? AND id < ? "
+            "ORDER BY id DESC LIMIT ?",
+            (chat_id, thread_id, entry_id, before),
+        )
+        rows = list(reversed(await cursor.fetchall()))
+        cursor = await conn.execute(
+            f"SELECT {columns} FROM thread_messages WHERE chat_id = ? AND thread_id = ? AND id >= ? "
+            "ORDER BY id ASC LIMIT ?",
+            (chat_id, thread_id, entry_id, after + 1),
+        )
+        rows += await cursor.fetchall()
+        return [
+            ThreadMessageModel(
+                id=row["id"], role=row["role"], content=row["content"],
+                message_ids=_ids_from_db(row["message_ids"]), created_at=_dt(row["created_at"]),
+            )
+            for row in rows
+        ]
+
     async def clear_messages(self, chat_id: int, thread_id: int) -> int:
         """Forget the history of a thread but keep the thread."""
         return await self._execute(
