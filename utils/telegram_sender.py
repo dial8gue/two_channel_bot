@@ -16,7 +16,8 @@ from config.settings import Config
 logger = logging.getLogger(__name__)
 
 
-async def typing_loop(chat_id: int, bot: Bot, stop_event: asyncio.Event, max_duration: float = 120.0):
+async def typing_loop(chat_id: int, bot: Bot, stop_event: asyncio.Event, max_duration: float = 120.0,
+                      message_thread_id: int | None = None):
     """
     Send typing action every 4 seconds until stopped.
     
@@ -25,7 +26,9 @@ async def typing_loop(chat_id: int, bot: Bot, stop_event: asyncio.Event, max_dur
         bot: Bot instance
         stop_event: Event to signal stop
         max_duration: Maximum duration in seconds (default 2 minutes)
+        message_thread_id: Topic to show the indicator in (None = the chat)
     """
+    extra = {"message_thread_id": message_thread_id} if message_thread_id is not None else {}
     import time
     start_time = time.monotonic()
     
@@ -39,7 +42,7 @@ async def typing_loop(chat_id: int, bot: Bot, stop_event: asyncio.Event, max_dur
                 )
                 break
             
-            await bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+            await bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING, **extra)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=4.0)
             except asyncio.TimeoutError:

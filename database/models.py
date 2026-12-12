@@ -111,3 +111,38 @@ class GroupModel:
             'is_enabled': self.is_enabled,
             'added_at': self.added_at.isoformat() if self.added_at else None
         }
+
+
+@dataclass
+class ThreadModel:
+    """A topic of a private chat with the bot: one dialog with the LLM."""
+    chat_id: int
+    thread_id: int
+    user_id: int
+    title: Optional[str] = None
+    # The name was given by Telegram (from the first message), not by the user
+    title_is_implicit: bool = False
+    # The bot has already renamed the topic
+    auto_titled: bool = False
+    created_at: Optional[datetime] = None
+    last_activity_at: Optional[datetime] = None
+    message_count: int = 0
+
+
+@dataclass
+class ThreadMessageModel:
+    """One turn of a thread dialog."""
+    role: str  # user | assistant
+    content: str
+    message_ids: list = field(default_factory=list)
+    created_at: Optional[datetime] = None
+    id: Optional[int] = None
+
+
+@dataclass
+class ThreadUserModel:
+    """Access status of a user in threads."""
+    user_id: int
+    status: str  # allowed | blocked | pending
+    name: Optional[str] = None
+    updated_at: Optional[datetime] = None

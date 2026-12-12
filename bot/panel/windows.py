@@ -29,9 +29,10 @@ from bot.panel.widgets import (
 )
 from services.settings_service import (
     KIND_BOOL, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
-    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS, SECTIONS_BY_ID, get_spec, group_sections,
-    group_specs, section_specs,
+    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS, SECTIONS_BY_ID, THREADS_SCOPE, get_spec,
+    scope_sections, scope_specs,
 )
+from services.thread_service import ALLOWED, BLOCKED, PENDING
 from utils.i18n import error_text, tr
 
 
@@ -89,8 +90,26 @@ def _scope(manager: DialogManager) -> Optional[int]:
 
 
 async def _scope_title(manager: DialogManager, chat_id: int) -> str:
+    if chat_id == THREADS_SCOPE:
+        return _t(manager, "Профиль тредов")
     group = await _data(manager, "admin_service").get_group(chat_id)
     return group.title if group else str(chat_id)
+
+
+async def _scope_label(manager: DialogManager, chat_id: int) -> str:
+    """Line under a setting title: which group (or the threads profile) is edited."""
+    if chat_id == THREADS_SCOPE:
+        return _t(manager, "<i>Профиль тредов</i>")
+    title = esc(await _scope_title(manager, chat_id))
+    return _t(manager, "<i>Группа «{title}»</i>", title=title)
+
+
+def _scope_back_text(manager: DialogManager, chat_id: Optional[int]) -> str:
+    if chat_id is None:
+        return _t(manager, "⬅️ В меню")
+    if chat_id == THREADS_SCOPE:
+        return _t(manager, "⬅️ Профиль тредов")
+    return _t(manager, "⬅️ Настройки группы")
 
 
 async def on_dialog_start(start_data: Any, manager: DialogManager) -> None:
@@ -165,11 +184,30 @@ async def on_close(callback: CallbackQuery, button: Button, manager: DialogManag
 # Section with settings                                                  #
 # ---------------------------------------------------------------------- #
 
-async def section_getter(dialog_manager: DialogManager, settings_service, **_):
+async def _threads_summary(manager: DialogManager, thread_service) -> str:
+    if thread_service is None:
+        return ""
+    try:
+        stats = await thread_service.stats()
+    except Exception as e:
+        logger.error(f"Failed to read thread stats: {e}", exc_info=True)
+        return ""
+    return "\n\n" + _t(
+        manager,
+        "Тем: {threads} · пользователей: {users} · сообщений: {messages}\n"
+        "Сегодня: запросов {requests}, токенов {tokens}\n"
+        "Список: разрешено {allowed}, ждут {pending}, заблокировано {blocked}",
+        threads=stats["threads"], users=stats["users"], messages=stats["messages"],
+        requests=stats["requests_today"], tokens=stats["tokens_today"],
+        allowed=stats["allowed"], pending=stats["pending"], blocked=stats["blocked"],
+    )
+
+
+async def section_getter(dialog_manager: DialogManager, settings_service, thread_service=None, **_):
     lang = panel_lang(dialog_manager)
     section = SECTIONS_BY_ID[dialog_manager.dialog_data.get("section", "models")]
     chat_id = _scope(dialog_manager)
-    specs = group_specs(section.id) if chat_id is not None else section_specs(section.id)
+    specs = scope_specs(chat_id, section.id)
     lines: List[str] = []
     items: List[Dict[str, Any]] = []
     for spec in specs:
@@ -190,25 +228,36 @@ async def section_getter(dialog_manager: DialogManager, settings_service, **_):
                 "style": None,
             })
     section_title = tr(section.title, lang)
+    is_threads = chat_id is None and section.id == "threads"
     if chat_id is None:
         title = f"<b>{esc(section_title)}</b>"
         legend = tr("✎ — задано в панели, остальное из .env", lang)
     else:
         group_title = await _scope_title(dialog_manager, chat_id)
         title = f"<b>{esc(section_title)} · {esc(group_title)}</b>"
-        legend = tr("✎ — своё значение группы, остальное как в глобальных настройках", lang)
+        if chat_id == THREADS_SCOPE:
+            legend = tr("✎ — своё значение тредов, остальное как в глобальных настройках", lang)
+        else:
+            legend = tr("✎ — своё значение группы, остальное как в глобальных настройках", lang)
     text = (
         f"{title}\n{esc(tr(section.description, lang))}\n\n"
         + "\n".join(lines)
         + f"\n\n<i>{legend}</i>"
+        + (await _threads_summary(dialog_manager, thread_service) if is_threads else "")
         + _pop_flash(dialog_manager)
     )
     return {
         "text": text,
         "items": items,
         "is_data": chat_id is None and section.id == "data",
-        "back_text": tr("⬅️ В меню", lang) if chat_id is None else tr("⬅️ Настройки группы", lang),
+        "is_threads": is_threads,
+        "back_text": _scope_back_text(dialog_manager, chat_id),
     }
+
+
+async def on_threads_profile(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data[SCOPE_KEY] = THREADS_SCOPE
+    await manager.switch_to(Panel.group_settings)
 
 
 async def on_section_back(callback: CallbackQuery, button: Button, manager: DialogManager):
@@ -253,8 +302,7 @@ async def setting_getter(dialog_manager: DialogManager, settings_service, **_):
     section = SECTIONS_BY_ID[spec.section]
     text = f"<b>{esc(tr(section.title, lang))} · {esc(info['label'])}</b>\n"
     if chat_id is not None:
-        group_title = esc(await _scope_title(dialog_manager, chat_id))
-        text += tr("<i>Группа «{title}»</i>", lang, title=group_title) + "\n"
+        text += await _scope_label(dialog_manager, chat_id) + "\n"
     text += f"{esc(info['help'])}\n\n"
     text += tr("Сейчас: <code>{value}</code>", lang, value=esc(info["display"]))
     if chat_id is None:
@@ -308,8 +356,13 @@ async def on_reset(callback: CallbackQuery, button: Button, manager: DialogManag
     chat_id = _scope(manager)
     try:
         await _data(manager, "settings_service").reset(key, chat_id=chat_id)
-        _set_flash(manager, _t(manager, "↩️ Возвращено значение из .env") if chat_id is None
-                   else _t(manager, "↩️ Группа снова использует глобальное значение"))
+        if chat_id is None:
+            flash = _t(manager, "↩️ Возвращено значение из .env")
+        elif chat_id == THREADS_SCOPE:
+            flash = _t(manager, "↩️ Треды снова используют глобальное значение")
+        else:
+            flash = _t(manager, "↩️ Группа снова использует глобальное значение")
+        _set_flash(manager, flash)
     except Exception as e:
         logger.error(f"Failed to reset {key}: {e}", exc_info=True)
         _set_flash(manager, _err(_t(manager, "Не удалось сбросить, подробности в логах.")))
@@ -354,8 +407,7 @@ async def input_getter(dialog_manager: DialogManager, settings_service, **_):
     chat_id = _scope(dialog_manager)
     text = f"✏️ <b>{esc(tr(spec.label, lang))}</b>\n"
     if chat_id is not None:
-        group_title = esc(await _scope_title(dialog_manager, chat_id))
-        text += tr("<i>Группа «{title}»</i>", lang, title=group_title) + "\n"
+        text += await _scope_label(dialog_manager, chat_id) + "\n"
     text += "\n" + tr(
         "Пришли {hint}.\nСейчас: <code>{value}</code>", lang,
         hint=_input_hint(spec, lang), value=esc(settings_service.display(key, chat_id, lang=lang)),
@@ -412,7 +464,8 @@ async def persona_getter(dialog_manager: DialogManager, settings_service, **_):
     else:
         group_title = await _scope_title(dialog_manager, chat_id)
         header = tr("🎭 <b>Персона · {title}</b>", lang, title=esc(group_title))
-        status = tr("своя для группы", lang) if custom else tr("как в глобальных", lang)
+        own = tr("своя для тредов", lang) if chat_id == THREADS_SCOPE else tr("своя для группы", lang)
+        status = own if custom else tr("как в глобальных", lang)
     text = (
         f"{header} "
         + tr("({status}, {count} симв.)", lang, status=status, count=len(persona))
@@ -424,7 +477,7 @@ async def persona_getter(dialog_manager: DialogManager, settings_service, **_):
         "text": text,
         "can_reset": custom,
         "reset_text": tr("↩️ Стандартная персона", lang) if chat_id is None else tr("↩️ Как в глобальных", lang),
-        "back_text": tr("⬅️ В меню", lang) if chat_id is None else tr("⬅️ Настройки группы", lang),
+        "back_text": _scope_back_text(dialog_manager, chat_id),
     }
 
 
@@ -445,8 +498,13 @@ async def on_persona_reset(callback: CallbackQuery, button: Button, manager: Dia
     chat_id = _scope(manager)
     try:
         await _data(manager, "settings_service").reset(PERSONA_KEY, chat_id=chat_id)
-        _set_flash(manager, _t(manager, "↩️ Возвращена стандартная персона") if chat_id is None
-                   else _t(manager, "↩️ Группа снова использует глобальную персону"))
+        if chat_id is None:
+            flash = _t(manager, "↩️ Возвращена стандартная персона")
+        elif chat_id == THREADS_SCOPE:
+            flash = _t(manager, "↩️ Треды снова используют глобальную персону")
+        else:
+            flash = _t(manager, "↩️ Группа снова использует глобальную персону")
+        _set_flash(manager, flash)
     except Exception as e:
         logger.error(f"Failed to reset persona: {e}", exc_info=True)
         _set_flash(manager, _err(_t(manager, "Не удалось сбросить, подробности в логах.")))
@@ -601,13 +659,21 @@ async def group_settings_getter(dialog_manager: DialogManager, settings_service,
     chat_id = _scope(dialog_manager)
     title = await _scope_title(dialog_manager, chat_id)
     keys = settings_service.overridden_keys(chat_id)
-    lines = [
-        tr("🎛️ <b>Настройки группы «{title}»</b>", lang, title=esc(title)),
-        tr("Действуют только в этой группе. Что не задано здесь, "
-           "берётся из глобальных настроек.", lang),
-    ]
+    is_threads = chat_id == THREADS_SCOPE
+    if is_threads:
+        lines = [
+            tr("🎛️ <b>Профиль тредов</b>", lang),
+            tr("Модели и параметры ответов в тредах. Что не задано здесь, "
+               "берётся из глобальных настроек.", lang),
+        ]
+    else:
+        lines = [
+            tr("🎛️ <b>Настройки группы «{title}»</b>", lang, title=esc(title)),
+            tr("Действуют только в этой группе. Что не задано здесь, "
+               "берётся из глобальных настроек.", lang),
+        ]
     if keys:
-        lines.append("\n" + tr("<b>Своё в группе</b>", lang))
+        lines.append("\n" + (tr("<b>Своё в тредах</b>", lang) if is_threads else tr("<b>Своё в группе</b>", lang)))
         for key in keys:
             spec = get_spec(key)
             section = SECTIONS_BY_ID[spec.section]
@@ -618,13 +684,14 @@ async def group_settings_getter(dialog_manager: DialogManager, settings_service,
     else:
         lines.append("\n" + tr("Своих настроек нет, всё как в глобальных.", lang))
     sections = []
-    for section in group_sections():
+    for section in scope_sections(chat_id):
         own = sum(1 for key in keys if get_spec(key).section == section.id)
         sections.append({"id": section.id, "text": tr(section.title, lang) + (f" · {own}" if own else "")})
     return {
         "text": "\n".join(lines) + _pop_flash(dialog_manager),
         "sections": sections,
         "has_overrides": bool(keys),
+        "back_text": tr("⬅️ Треды", lang) if is_threads else tr("⬅️ К группе", lang),
     }
 
 
@@ -638,7 +705,11 @@ async def on_group_section_selected(callback: CallbackQuery, widget, manager: Di
 
 
 async def on_group_settings_back(callback: CallbackQuery, button: Button, manager: DialogManager):
-    manager.dialog_data.pop(SCOPE_KEY, None)
+    scope = manager.dialog_data.pop(SCOPE_KEY, None)
+    if scope == THREADS_SCOPE:
+        manager.dialog_data["section"] = "threads"
+        await manager.switch_to(Panel.section)
+        return
     await manager.switch_to(Panel.group)
 
 
@@ -647,6 +718,14 @@ async def group_settings_reset_getter(dialog_manager: DialogManager, settings_se
     chat_id = _scope(dialog_manager)
     title = await _scope_title(dialog_manager, chat_id)
     count = len(settings_service.overridden_keys(chat_id))
+    if chat_id == THREADS_SCOPE:
+        return {
+            "text": tr(
+                "♻️ <b>Сбросить профиль тредов?</b>\n\n"
+                "Своих значений: {count}. Треды снова будут работать по глобальным настройкам.",
+                lang, count=count,
+            )
+        }
     return {
         "text": tr(
             "♻️ <b>Сбросить настройки «{title}»?</b>\n\n"
@@ -849,6 +928,136 @@ async def on_alias_input(message: Message, widget: MessageInput, manager: Dialog
 
 
 # ---------------------------------------------------------------------- #
+# Thread users                                                           #
+# ---------------------------------------------------------------------- #
+
+THREAD_STATUS_ICONS = {ALLOWED: "✅", BLOCKED: "⛔", PENDING: "⏳"}
+
+
+def _thread_status_text(status: Optional[str], lang: str) -> str:
+    if status == ALLOWED:
+        return tr("✅ разрешён", lang)
+    if status == BLOCKED:
+        return tr("⛔ заблокирован", lang)
+    if status == PENDING:
+        return tr("⏳ ждёт решения", lang)
+    return tr("нет в списке", lang)
+
+
+async def thread_users_getter(dialog_manager: DialogManager, thread_service, settings_service, **_):
+    lang = panel_lang(dialog_manager)
+    users = await thread_service.list_users()
+    text = tr(
+        "👤 <b>Пользователи тредов</b> ({count})\n"
+        "Доступ: {mode}\n\n"
+        "✅ — разрешён, ⏳ — ждёт решения, ⛔ — заблокирован. Число — тем у пользователя.\n"
+        "Чтобы разрешить доступ заранее, пришли id пользователя.",
+        lang, count=len(users), mode=esc(settings_service.display("threads_access", lang=lang)),
+    )
+    if not users:
+        text += "\n\n" + tr("Пока никто не писал боту.", lang)
+    error = dialog_manager.dialog_data.pop("error", None)
+    if error:
+        text += f"\n\n{_err(error)}"
+    items = [
+        {"id": str(u["user_id"]),
+         "text": short(f"{THREAD_STATUS_ICONS.get(u['status'], '·')} {u['name']} · {u['threads']}", 48)}
+        for u in users
+    ]
+    return {"text": text + _pop_flash(dialog_manager), "users": items}
+
+
+async def on_thread_user_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    manager.dialog_data["thread_user"] = int(item_id)
+    await manager.switch_to(Panel.thread_user)
+
+
+async def on_thread_user_add(message: Message, widget: MessageInput, manager: DialogManager):
+    raw = (message.text or "").strip()
+    await _delete_quietly(message)
+    manager.show_mode = ShowMode.EDIT
+    if not raw.isdigit() or int(raw) <= 0:
+        manager.dialog_data["error"] = _t(manager, "Нужен числовой id пользователя.")
+        return
+    user_id = int(raw)
+    await _data(manager, "thread_service").set_user_status(user_id, ALLOWED)
+    _set_flash(manager, _ok(_t(manager, "Доступ разрешён")))
+    manager.dialog_data["thread_user"] = user_id
+    await manager.switch_to(Panel.thread_user, show_mode=ShowMode.EDIT)
+
+
+async def on_thread_users_back(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data.pop(SCOPE_KEY, None)
+    manager.dialog_data["section"] = "threads"
+    await manager.switch_to(Panel.section)
+
+
+async def thread_user_getter(dialog_manager: DialogManager, thread_service, **_):
+    lang = panel_lang(dialog_manager)
+    card = await thread_service.user_card(dialog_manager.dialog_data["thread_user"])
+    text = f"👤 <b>{esc(card['name'])}</b>\n" + tr(
+        "ID: <code>{user_id}</code>\n"
+        "Статус: {status}\n"
+        "Тем: {threads} · сообщений: {messages}\n"
+        "Сегодня: запросов {requests}, токенов {tokens}",
+        lang,
+        user_id=card["user_id"], status=_thread_status_text(card["status"], lang),
+        threads=card["threads"], messages=card["messages"],
+        requests=card["requests_today"], tokens=card["tokens_today"],
+    ) + _pop_flash(dialog_manager)
+    options = ((ALLOWED, tr("✅ Разрешить", lang)), (BLOCKED, tr("⛔ Заблокировать", lang)))
+    statuses = [
+        {"index": value, "text": label, "current": value == card["status"]}
+        for value, label in options
+    ]
+    return {
+        "text": text,
+        "statuses": statuses,
+        "in_list": card["status"] is not None,
+        "has_threads": card["threads"] > 0,
+    }
+
+
+async def on_thread_status_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    thread_service = _data(manager, "thread_service")
+    user_id = manager.dialog_data["thread_user"]
+    previous = await thread_service.get_user(user_id)
+    await thread_service.set_user_status(user_id, item_id)
+    if item_id == ALLOWED:
+        _set_flash(manager, _ok(_t(manager, "Доступ разрешён")))
+        if previous is not None and previous.status == PENDING:
+            from bot.routers.thread_router import notify_user_granted
+            await notify_user_granted(_data(manager, "bot"), user_id)
+    else:
+        _set_flash(manager, _ok(_t(manager, "Пользователь заблокирован")))
+
+
+async def on_thread_user_remove(callback: CallbackQuery, button: Button, manager: DialogManager):
+    await _data(manager, "thread_service").remove_user(manager.dialog_data["thread_user"])
+    _set_flash(manager, _ok(_t(manager, "Пользователь убран из списка")))
+    await manager.switch_to(Panel.thread_users)
+
+
+async def thread_user_clear_getter(dialog_manager: DialogManager, thread_service, **_):
+    card = await thread_service.user_card(dialog_manager.dialog_data["thread_user"])
+    return {
+        "text": _t(
+            dialog_manager,
+            "🗑️ <b>Забыть треды {name}?</b>\n\n"
+            "Бот удалит из базы историю всех тем пользователя ({count}). "
+            "Сами темы в Telegram останутся, но бот начнёт их с чистого листа.",
+            name=esc(card["name"]), count=card["threads"],
+        )
+    }
+
+
+async def on_thread_user_clear(callback: CallbackQuery, button: Button, manager: DialogManager):
+    removed = await _data(manager, "thread_service").forget_user_threads(manager.dialog_data["thread_user"])
+    _set_flash(manager, _ok(_t(manager, "Забыто тем: {count}", count=removed)))
+    await manager.switch_to(Panel.thread_user)
+
+
+# ---------------------------------------------------------------------- #
 # Statistics and maintenance                                             #
 # ---------------------------------------------------------------------- #
 
@@ -943,6 +1152,10 @@ def create_panel_dialog() -> Dialog:
                 ),
             ),
             SwitchTo(Tr("📈 Статистика и очистка"), id="data_stats", state=Panel.stats, when=F["is_data"]),
+            Button(Tr("🎛️ Профиль тредов"), id="thr_profile", on_click=on_threads_profile,
+                   when=F["is_threads"], style=PRIMARY),
+            SwitchTo(Tr("👤 Пользователи тредов"), id="thr_users", state=Panel.thread_users,
+                     when=F["is_threads"]),
             Button(Format("{back_text}"), id="sec_back", on_click=on_section_back),
             state=Panel.section, getter=section_getter,
         ),
@@ -1034,7 +1247,7 @@ def create_panel_dialog() -> Dialog:
             ),
             SwitchTo(Tr("♻️ Сбросить все"), id="gset_reset", state=Panel.group_settings_reset,
                      when=F["has_overrides"], style=DANGER),
-            Button(Tr("⬅️ К группе"), id="gset_back", on_click=on_group_settings_back),
+            Button(Format("{back_text}"), id="gset_back", on_click=on_group_settings_back),
             state=Panel.group_settings, getter=group_settings_getter,
         ),
         _window(
@@ -1094,6 +1307,39 @@ def create_panel_dialog() -> Dialog:
             Button(Tr("🗑️ Да, удалить всё"), id="clear_db_yes", on_click=on_clear_db, style=DANGER),
             SwitchTo(Tr("Отмена"), id="clear_db_no", state=Panel.stats),
             state=Panel.clear_db, getter=_clear_db_getter,
+        ),
+        _window(
+            MessageInput(on_thread_user_add, content_types=[ContentType.TEXT]),
+            ScrollingGroup(
+                Select(
+                    Format("{item[text]}"), id="thr_user", item_id_getter=lambda x: x["id"],
+                    items="users", on_click=on_thread_user_selected,
+                ),
+                id="thr_users_scroll", width=1, height=8, hide_on_single_page=True,
+            ),
+            Button(Tr("⬅️ Треды"), id="thr_users_back", on_click=on_thread_users_back),
+            state=Panel.thread_users, getter=thread_users_getter,
+        ),
+        _window(
+            Group(
+                OptionSelect(
+                    Format("{item[text]}"), id="thr_status", item_id_getter=lambda x: x["index"],
+                    items="statuses", on_click=on_thread_status_selected,
+                ),
+                width=2,
+            ),
+            Button(Tr("➖ Убрать из списка"), id="thr_user_remove", on_click=on_thread_user_remove,
+                   when=F["in_list"]),
+            SwitchTo(Tr("🗑️ Забыть треды"), id="thr_user_clear", state=Panel.thread_user_clear,
+                     when=F["has_threads"], style=DANGER),
+            SwitchTo(Tr("⬅️ К списку"), id="thr_user_back", state=Panel.thread_users),
+            state=Panel.thread_user, getter=thread_user_getter,
+        ),
+        _window(
+            Button(Tr("🗑️ Да, забыть"), id="thr_user_clear_yes", on_click=on_thread_user_clear,
+                   style=DANGER),
+            SwitchTo(Tr("Отмена"), id="thr_user_clear_no", state=Panel.thread_user),
+            state=Panel.thread_user_clear, getter=thread_user_clear_getter,
         ),
         on_start=on_dialog_start,
     )

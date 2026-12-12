@@ -1,0 +1,362 @@
+"""
+Threads: dialogs with the LLM in topics of private chats with the bot.
+
+The service knows nothing about Telegram: it decides who may talk to the bot,
+checks the limits, keeps the history of every topic and cleans it up. The
+router (bot/routers/thread_router.py) does the Telegram part.
+
+Settings are read live from the config object (the settings registry writes
+there), so changes from the admin panel apply at once.
+"""
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional
+
+from config.settings import Config
+from database.models import ThreadMessageModel, ThreadModel, ThreadUserModel
+
+
+logger = logging.getLogger(__name__)
+
+# Access statuses of a user
+ALLOWED = "allowed"
+BLOCKED = "blocked"
+PENDING = "pending"
+USER_STATUSES = (ALLOWED, BLOCKED, PENDING)
+
+# Results of check_access
+ACCESS_OK = "ok"
+ACCESS_DISABLED = "disabled"   # threads are switched off
+ACCESS_BLOCKED = "blocked"     # the admin blocked the user
+ACCESS_PENDING = "pending"     # waiting for the admin's decision
+ACCESS_DENIED = "denied"       # not in the list (no request yet)
+
+# Longest quote put into the prompt
+QUOTE_LIMIT = 1500
+# How often old threads are cleaned up
+CLEANUP_INTERVAL_SECONDS = 3600
+
+
+@dataclass
+class LimitExceeded:
+    """Why a request is rejected; ``retry_after`` is in seconds for the pause."""
+    reason: str  # debounce | requests | tokens | busy
+    retry_after: float = 0.0
+    limit: int = 0
+
+
+def build_user_content(
+    text: str,
+    quote: Optional[str] = None,
+    quote_is_bot: bool = False,
+    image_description: Optional[str] = None,
+) -> str:
+    """
+    Text of a user turn as it is stored in the history and sent to the model.
+
+    Args:
+        text: What the user wrote
+        quote: Quoted fragment or the text of the replied message
+        quote_is_bot: The quote comes from the bot's own answer
+        image_description: Description of an attached image
+    """
+    parts: List[str] = []
+    quote = (quote or "").strip()
+    if quote:
+        if len(quote) > QUOTE_LIMIT:
+            quote = quote[:QUOTE_LIMIT].rstrip() + "…"
+        label = "Цитата из твоего ответа" if quote_is_bot else "Цитата"
+        parts.append(f"[{label}]\n«{quote}»")
+    if image_description:
+        parts.append(f"[Изображение: {image_description}]")
+    if text.strip():
+        parts.append(text.strip())
+    return "\n\n".join(parts)
+
+
+class ThreadService:
+    """Access, limits and history of threads."""
+
+    def __init__(self, thread_repository, user_repository, config: Config):
+        self.threads = thread_repository
+        self.users = user_repository
+        self.config = config
+        self._last_request: Dict[int, float] = {}
+        self._busy_users: set = set()
+        self._locks: Dict[tuple, asyncio.Lock] = {}
+        self._last_cleanup = 0.0
+
+    # ------------------------------------------------------------------ #
+    # Settings                                                           #
+    # ------------------------------------------------------------------ #
+
+    def _cfg(self, attr: str):
+        return getattr(self.config, attr, getattr(Config, attr))
+
+    def is_admin(self, user_id: int) -> bool:
+        return user_id == self.config.admin_id
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._cfg("threads_enabled"))
+
+    def today(self) -> str:
+        """Day for the daily limits, in the bot's time zone."""
+        tz = getattr(self.config, "timezone", None)
+        if tz:
+            try:
+                import pytz
+                return datetime.now(pytz.timezone(tz)).strftime("%Y-%m-%d")
+            except Exception:
+                pass
+        return datetime.now().strftime("%Y-%m-%d")
+
+    # ------------------------------------------------------------------ #
+    # Access                                                             #
+    # ------------------------------------------------------------------ #
+
+    async def check_access(self, user_id: int) -> str:
+        """ACCESS_* constant for the user. The admin always has access."""
+        if self.is_admin(user_id):
+            return ACCESS_OK
+        if not self.enabled:
+            return ACCESS_DISABLED
+        user = await self.users.get(user_id)
+        status = user.status if user else None
+        if status == BLOCKED:
+            return ACCESS_BLOCKED
+        mode = self._cfg("threads_access")
+        if mode == "all":
+            return ACCESS_OK
+        if mode == "allowlist" and status == ALLOWED:
+            return ACCESS_OK
+        if mode == "allowlist" and status == PENDING:
+            return ACCESS_PENDING
+        return ACCESS_DENIED
+
+    @property
+    def accepts_requests(self) -> bool:
+        """Users outside the list can ask for access."""
+        return (
+            self.enabled
+            and self._cfg("threads_access") == "allowlist"
+            and bool(self._cfg("threads_access_requests"))
+        )
+
+    async def request_access(self, user_id: int, name: Optional[str]) -> bool:
+        """
+        Mark the user as waiting for the admin's decision.
+
+        Returns True if this is a new request (the admin should be notified).
+        """
+        if not self.accepts_requests:
+            return False
+        user = await self.users.get(user_id)
+        if user is not None:
+            return False
+        await self.users.set_status(user_id, PENDING, name)
+        logger.info("Thread access requested", extra={"user_id": user_id})
+        return True
+
+    async def set_user_status(self, user_id: int, status: str, name: Optional[str] = None) -> None:
+        if status not in USER_STATUSES:
+            raise ValueError(f"Unknown status: {status}")
+        await self.users.set_status(user_id, status, name)
+        logger.info("Thread user status changed", extra={"user_id": user_id, "status": status})
+
+    async def remove_user(self, user_id: int) -> None:
+        """Forget the user's status (allowlist mode: no access, can ask again)."""
+        await self.users.delete(user_id)
+
+    async def get_user(self, user_id: int) -> Optional[ThreadUserModel]:
+        return await self.users.get(user_id)
+
+    async def list_users(self) -> List[Dict]:
+        """Known users with status, threads and today's usage, pending first."""
+        users = await self.users.get_all()
+        counts = await self.threads.thread_counts()
+        day = self.today()
+        result = []
+        for user in users:
+            usage = await self.users.get_usage(user.user_id, day)
+            result.append({
+                "user_id": user.user_id,
+                "name": user.name or str(user.user_id),
+                "status": user.status,
+                "threads": counts.get(user.user_id, 0),
+                "requests_today": usage["requests"],
+                "tokens_today": usage["tokens"],
+            })
+        order = {PENDING: 0, ALLOWED: 1, BLOCKED: 2}
+        result.sort(key=lambda u: order.get(u["status"], 3))
+        return result
+
+    async def user_card(self, user_id: int) -> Dict:
+        user = await self.users.get(user_id)
+        usage = await self.users.get_usage(user_id, self.today())
+        threads = await self.threads.list_for_user(user_id)
+        return {
+            "user_id": user_id,
+            "name": (user.name if user else None) or str(user_id),
+            "status": user.status if user else None,
+            "threads": len(threads),
+            "messages": sum(t.message_count for t in threads),
+            "requests_today": usage["requests"],
+            "tokens_today": usage["tokens"],
+        }
+
+    # ------------------------------------------------------------------ #
+    # Limits                                                             #
+    # ------------------------------------------------------------------ #
+
+    async def check_limits(self, user_id: int) -> Optional[LimitExceeded]:
+        """None when the user may send a request now. The admin has no limits."""
+        if self.is_admin(user_id):
+            return None
+        if user_id in self._busy_users:
+            return LimitExceeded("busy")
+        pause = int(self._cfg("threads_user_debounce_seconds") or 0)
+        last = self._last_request.get(user_id)
+        if pause and last is not None:
+            passed = time.monotonic() - last
+            if passed < pause:
+                return LimitExceeded("debounce", retry_after=pause - passed, limit=pause)
+        usage = await self.users.get_usage(user_id, self.today())
+        max_requests = int(self._cfg("threads_user_daily_requests") or 0)
+        if max_requests and usage["requests"] >= max_requests:
+            return LimitExceeded("requests", limit=max_requests)
+        max_tokens = int(self._cfg("threads_user_daily_tokens") or 0)
+        if max_tokens and usage["tokens"] >= max_tokens:
+            return LimitExceeded("tokens", limit=max_tokens)
+        return None
+
+    def begin_request(self, user_id: int) -> None:
+        """A request of the user started (for the pause and the one-at-a-time rule)."""
+        self._last_request[user_id] = time.monotonic()
+        if not self.is_admin(user_id):
+            self._busy_users.add(user_id)
+
+    def end_request(self, user_id: int) -> None:
+        self._busy_users.discard(user_id)
+
+    async def record_usage(self, user_id: int, tokens: int) -> None:
+        try:
+            await self.users.add_usage(user_id, self.today(), 1, max(int(tokens or 0), 0))
+        except Exception as e:
+            logger.error(f"Failed to record thread usage: {e}", exc_info=True)
+
+    def lock(self, chat_id: int, thread_id: int) -> asyncio.Lock:
+        """Messages of one thread are answered one after another."""
+        key = (chat_id, thread_id)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = asyncio.Lock()
+        return lock
+
+    # ------------------------------------------------------------------ #
+    # Threads and history                                                #
+    # ------------------------------------------------------------------ #
+
+    async def register_thread(
+        self,
+        chat_id: int,
+        thread_id: int,
+        user_id: int,
+        title: Optional[str] = None,
+        title_is_implicit: Optional[bool] = None,
+    ) -> None:
+        await self.threads.upsert(chat_id, thread_id, user_id, title, title_is_implicit)
+
+    async def get_thread(self, chat_id: int, thread_id: int) -> Optional[ThreadModel]:
+        return await self.threads.get(chat_id, thread_id)
+
+    async def history(self, chat_id: int, thread_id: int) -> List[ThreadMessageModel]:
+        limit = int(self._cfg("threads_history_messages"))
+        return await self.threads.last_messages(chat_id, thread_id, limit)
+
+    async def build_dialog(self, chat_id: int, thread_id: int, user_content: str) -> List[Dict[str, str]]:
+        """History of the thread plus the new user turn, in the chat completions format."""
+        turns = [
+            {"role": item.role, "content": item.content}
+            for item in await self.history(chat_id, thread_id)
+        ]
+        # The window may start with an answer: the model expects a user turn first
+        while turns and turns[0]["role"] != "user":
+            turns.pop(0)
+        turns.append({"role": "user", "content": user_content})
+        return turns
+
+    async def find_message(self, chat_id: int, thread_id: int, message_id: int) -> Optional[ThreadMessageModel]:
+        """History entry of a Telegram message (e.g. a part of a long answer)."""
+        return await self.threads.find_by_message_id(chat_id, thread_id, message_id)
+
+    async def save_exchange(
+        self,
+        chat_id: int,
+        thread_id: int,
+        user_content: str,
+        user_message_ids: List[int],
+        answer: str,
+        answer_message_ids: List[int],
+    ) -> None:
+        await self.threads.add_message(chat_id, thread_id, "user", user_content, user_message_ids)
+        await self.threads.add_message(chat_id, thread_id, "assistant", answer, answer_message_ids)
+        await self.threads.touch(chat_id, thread_id)
+
+    async def needs_title(self, chat_id: int, thread_id: int) -> bool:
+        """The topic still has the name Telegram made up and auto titles are on."""
+        if not self._cfg("threads_auto_title"):
+            return False
+        thread = await self.threads.get(chat_id, thread_id)
+        return bool(thread and thread.title_is_implicit and not thread.auto_titled)
+
+    async def set_title(self, chat_id: int, thread_id: int, title: str, auto: bool = False) -> None:
+        await self.threads.set_title(chat_id, thread_id, title, auto=auto)
+
+    async def clear_thread(self, chat_id: int, thread_id: int) -> int:
+        """Forget the history, keep the thread. Returns the number of removed messages."""
+        removed = await self.threads.clear_messages(chat_id, thread_id)
+        logger.info("Thread history cleared", extra={"chat_id": chat_id, "thread_id": thread_id})
+        return removed
+
+    async def forget_thread(self, chat_id: int, thread_id: int) -> None:
+        """Forget the thread and its history (the topic was deleted)."""
+        await self.threads.delete(chat_id, thread_id)
+        self._locks.pop((chat_id, thread_id), None)
+        logger.info("Thread forgotten", extra={"chat_id": chat_id, "thread_id": thread_id})
+
+    async def forget_user_threads(self, user_id: int) -> int:
+        removed = await self.threads.delete_for_user(user_id)
+        logger.info("Threads of user forgotten", extra={"user_id": user_id, "threads": removed})
+        return removed
+
+    async def cleanup(self, force: bool = False) -> int:
+        """Forget threads idle longer than the retention period (at most once an hour)."""
+        now = time.monotonic()
+        if not force and now - self._last_cleanup < CLEANUP_INTERVAL_SECONDS:
+            return 0
+        self._last_cleanup = now
+        days = int(self._cfg("threads_retention_days"))
+        try:
+            removed = await self.threads.delete_inactive(datetime.now() - timedelta(days=days))
+            await self.users.delete_usage_before(
+                (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d")
+            )
+        except Exception as e:
+            logger.error(f"Thread cleanup failed: {e}", exc_info=True)
+            return 0
+        if removed:
+            logger.info("Inactive threads removed", extra={"threads": removed, "days": days})
+        return removed
+
+    async def stats(self) -> Dict:
+        data = await self.threads.stats()
+        data.update({f"{k}_today": v for k, v in (await self.users.usage_for_day(self.today())).items()})
+        users = await self.users.get_all()
+        data["pending"] = sum(1 for u in users if u.status == PENDING)
+        data["allowed"] = sum(1 for u in users if u.status == ALLOWED)
+        data["blocked"] = sum(1 for u in users if u.status == BLOCKED)
+        return data

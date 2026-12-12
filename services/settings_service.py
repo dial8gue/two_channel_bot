@@ -80,6 +80,8 @@ class SettingSpec:
     sensitive: bool = False
     # Can be overridden for a single group (see SettingsService chat_id arguments)
     per_group: bool = False
+    # Can be overridden in the threads profile (chat_id=THREADS_SCOPE)
+    per_thread: bool = False
 
     @property
     def allows_text_input(self) -> bool:
@@ -97,6 +99,8 @@ SECTIONS: List[Section] = [
     Section("web", "🌐 Web Search", "Поиск в интернете через OpenRouter."),
     Section("guest", "👤 Guest Mode", "Ответы в чатах, где бота нет."),
     Section("persona", "🎭 Персона", "Роль и стиль бота в системных промптах."),
+    Section("threads", "🧵 Треды", "Диалоги с ботом в темах личного чата: доступ, история и лимиты.",
+            primary="threads_access"),
     Section("data", "🗄️ Данные", "Сбор и хранение сообщений."),
     Section("interface", "🌍 Язык", "Язык панели, Mini App и меню команд админа."),
 ]
@@ -129,6 +133,11 @@ def _set_analysis_period(t: SettingsTargets, value: int) -> None:
     t.analysis_service.analysis_period_hours = value
 
 
+def _cfg(t: SettingsTargets, attr: str) -> Any:
+    """Config value; test configs may lack newer fields, then the class default is used."""
+    return getattr(t.config, attr, getattr(Config, attr))
+
+
 def _base_url_value(t: SettingsTargets) -> str:
     value = t.openai_client.get_base_url()
     return "" if value == "default" else value
@@ -141,7 +150,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_model(),
         setter=lambda t, v: t.openai_client.set_model(v),
         help="Модель для /analyze, /anal и ответов /ask.",
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="classifier_model", label="Классификатор /ask", section="models", kind=KIND_STR,
@@ -155,7 +164,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_vision_model(),
         setter=lambda t, v: t.openai_client.set_vision_model(v),
         help="Описывает картинки, стикеры и GIF.",
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     # --- Connection ---
     SettingSpec(
@@ -220,7 +229,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_inline_max_tokens(v),
         help="Лимит токенов ответа. Reasoning-моделям нужен запас.",
         presets=(500, 1000, 2000, 4000), min_value=1, max_value=200_000,
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="inline_temperature", label="temperature", section="ask", kind=KIND_FLOAT,
@@ -228,14 +237,14 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_inline_temperature(v),
         help=_TEMPERATURE_HELP,
         presets=(0.3, 0.7, 0.8, 1.0, 1.2), min_value=0.0, max_value=2.0,
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="inline_reasoning_effort", label="reasoning", section="ask", kind=KIND_CHOICE,
         getter=lambda t: t.openai_client.get_inline_reasoning_effort() or "default",
         setter=lambda t, v: t.openai_client.set_inline_reasoning_effort(v),
         help=_REASONING_HELP, choices=_REASONING_CHOICES,
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="inline_context_messages", label="Контекст", section="ask", kind=KIND_INT,
@@ -259,7 +268,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: bool(t.openai_client.vision_enabled),
         setter=_set_attr("openai_client", "vision_enabled"),
         help="Описывать картинки, стикеры и GIF для анализа и ответов.",
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="vision_max_tokens", label="max_tokens", section="vision", kind=KIND_INT,
@@ -267,7 +276,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_vision_max_tokens(v),
         help="Лимит токенов на одно описание.",
         presets=(1000, 2000, 4000), min_value=1, max_value=100_000,
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     # --- Web Search ---
     SettingSpec(
@@ -275,7 +284,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_web_search_enabled(),
         setter=lambda t, v: t.openai_client.set_web_search_enabled(v),
         help="Работает только через OpenRouter (Base URL https://openrouter.ai/api/v1).",
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="web_search_engine", label="Движок", section="web", kind=KIND_CHOICE,
@@ -285,7 +294,7 @@ SETTINGS: List[SettingSpec] = [
              "firecrawl требует BYOK.",
         choices=(("auto", "auto"), ("exa", "exa"), ("native", "native"),
                  ("firecrawl", "firecrawl"), ("parallel", "parallel")),
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="web_search_max_results", label="Результатов на поиск", section="web", kind=KIND_INT,
@@ -293,7 +302,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_max_results(v),
         help="Сколько результатов возвращает один поиск.",
         presets=(3, 5, 10), min_value=1, max_value=25,
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="web_search_max_total_results", label="Результатов всего", section="web",
@@ -302,7 +311,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_max_total_results(v),
         help="Потолок результатов на один вопрос (защита от агентских петель).",
         presets=(3, 5, 10), min_value=1, max_value=100,
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     SettingSpec(
         key="web_search_context_size", label="Размер фрагмента", section="web", kind=KIND_CHOICE,
@@ -310,7 +319,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_context_size(v),
         help="Сколько текста из каждого результата попадает в промпт. low — дешевле всего.",
         choices=(("low", "low"), ("medium", "medium"), ("high", "high")),
-        per_group=True,
+        per_group=True, per_thread=True,
     ),
     # --- Guest Mode ---
     SettingSpec(
@@ -333,7 +342,74 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_persona(),
         setter=lambda t, v: t.openai_client.set_persona(v),
         help="Характер и стиль бота. Формат и длина ответов не меняются.",
-        per_group=True,
+        per_group=True, per_thread=True,
+    ),
+    # --- Threads ---
+    SettingSpec(
+        key="threads_enabled", label="Треды", section="threads", kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "threads_enabled")),
+        setter=_set_attr("config", "threads_enabled"),
+        help="Отвечать в темах личного чата. Выключено — бот молчит в темах у всех, "
+             "кроме админа.",
+    ),
+    SettingSpec(
+        key="threads_access", label="Доступ", section="threads", kind=KIND_CHOICE,
+        getter=lambda t: _cfg(t, "threads_access"),
+        setter=_set_attr("config", "threads_access"),
+        help="Кто кроме админа может общаться с ботом в тредах. "
+             "По списку — только разрешённые в разделе «Пользователи тредов».",
+        choices=(("admin", "Только админ"), ("allowlist", "По списку"), ("all", "Все")),
+    ),
+    SettingSpec(
+        key="threads_access_requests", label="Запросы доступа", section="threads", kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "threads_access_requests")),
+        setter=_set_attr("config", "threads_access_requests"),
+        help="Присылать админу запрос с кнопками, когда пишет пользователь не из списка.",
+    ),
+    SettingSpec(
+        key="threads_history_messages", label="История", section="threads", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_history_messages"),
+        setter=_set_attr("config", "threads_history_messages"),
+        help="Сколько последних сообщений темы отправлять модели. Больше — дороже каждый ответ.",
+        unit="сообщ.", presets=(10, 20, 40, 80), min_value=1, max_value=500,
+    ),
+    SettingSpec(
+        key="threads_auto_title", label="Названия тем", section="threads", kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "threads_auto_title")),
+        setter=_set_attr("config", "threads_auto_title"),
+        help="После первого ответа переименовать тему по смыслу, если имя дал Telegram.",
+    ),
+    SettingSpec(
+        key="threads_retention_days", label="Хранение", section="threads", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_retention_days"),
+        setter=_set_attr("config", "threads_retention_days"),
+        help="История темы без новых сообщений удаляется через этот срок. Бот не узнаёт, "
+             "что тему удалили в Telegram, поэтому её история живёт до этого срока.",
+        unit="дн.", presets=(7, 30, 90, 365), min_value=1, max_value=3650,
+    ),
+    SettingSpec(
+        key="threads_user_debounce_seconds", label="Антиспам", section="threads", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_user_debounce_seconds"),
+        setter=_set_attr("config", "threads_user_debounce_seconds"),
+        help="Пауза между сообщениями одного пользователя. На админа не действует. 0 — без паузы.",
+        unit="сек", presets=(0, 5, 30, 60), min_value=0, max_value=24 * 3600,
+    ),
+    SettingSpec(
+        key="threads_user_daily_requests", label="Запросов в сутки", section="threads",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_user_daily_requests"),
+        setter=_set_attr("config", "threads_user_daily_requests"),
+        help="Лимит ответов одному пользователю за сутки. На админа не действует. 0 — без лимита.",
+        presets=(0, 20, 50, 200), min_value=0, max_value=100_000,
+    ),
+    SettingSpec(
+        key="threads_user_daily_tokens", label="Токенов в сутки", section="threads",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_user_daily_tokens"),
+        setter=_set_attr("config", "threads_user_daily_tokens"),
+        help="Лимит токенов (запрос + ответ) одному пользователю за сутки. "
+             "На админа не действует. 0 — без лимита.",
+        presets=(0, 50_000, 200_000, 1_000_000), min_value=0, max_value=100_000_000,
     ),
     # --- Data ---
     SettingSpec(
@@ -386,6 +462,45 @@ def group_specs(section_id: Optional[str] = None) -> List[SettingSpec]:
 def group_sections() -> List[Section]:
     """Sections that have at least one per-group setting, in display order."""
     return [section for section in SECTIONS if group_specs(section.id)]
+
+
+# Scope id of the threads profile: overrides stored like a group's, with a
+# chat id no real chat has (users are positive, groups negative)
+THREADS_SCOPE = 0
+
+
+def thread_specs(section_id: Optional[str] = None) -> List[SettingSpec]:
+    """Settings of the threads profile (optionally of one section)."""
+    return [
+        spec for spec in SETTINGS
+        if spec.per_thread and (section_id is None or spec.section == section_id)
+    ]
+
+
+def thread_sections() -> List[Section]:
+    """Sections of the threads profile, in display order."""
+    return [section for section in SECTIONS if thread_specs(section.id)]
+
+
+def scope_specs(chat_id: Optional[int], section_id: Optional[str] = None) -> List[SettingSpec]:
+    """Settings editable in a scope: global (None), the threads profile or a group."""
+    if chat_id is None:
+        return [spec for spec in SETTINGS if section_id is None or spec.section == section_id]
+    if chat_id == THREADS_SCOPE:
+        return thread_specs(section_id)
+    return group_specs(section_id)
+
+
+def scope_sections(chat_id: int) -> List[Section]:
+    """Sections of the threads profile or of a group."""
+    return thread_sections() if chat_id == THREADS_SCOPE else group_sections()
+
+
+def scope_name(chat_id: Optional[int]) -> str:
+    """"global", "threads" or "group"."""
+    if chat_id is None:
+        return "global"
+    return "threads" if chat_id == THREADS_SCOPE else "group"
 
 
 # ---------------------------------------------------------------------- #
@@ -606,7 +721,10 @@ class SettingsService:
             return
         for chat_id, key, raw in rows:
             spec = SETTINGS_BY_KEY.get(key)
-            if spec is None or not spec.per_group:
+            allowed = spec is not None and (
+                spec.per_thread if chat_id == THREADS_SCOPE else spec.per_group
+            )
+            if not allowed:
                 logger.warning(f"Ignoring unknown group setting {key} for chat {chat_id}")
                 continue
             try:
@@ -622,10 +740,13 @@ class SettingsService:
                        "values": sum(len(v) for v in self._groups.values())},
             )
 
-    def _group_spec(self, key: str) -> SettingSpec:
-        """Spec of a setting that may be changed for a group, or ValueError."""
+    def _group_spec(self, key: str, chat_id: Optional[int] = None) -> SettingSpec:
+        """Spec of a setting that may be changed for a group (or the threads profile), or ValueError."""
         spec = get_spec(key)
-        if not spec.per_group:
+        if chat_id == THREADS_SCOPE:
+            if not spec.per_thread:
+                raise LocalizedError("Эта настройка не меняется в профиле тредов.")
+        elif not spec.per_group:
             raise LocalizedError("Эта настройка общая для всех групп.")
         if self.group_repository is None:
             raise LocalizedError("Настройки групп недоступны.")
@@ -706,7 +827,7 @@ class SettingsService:
         return typed
 
     async def _set_for_group(self, key: str, value: Any, chat_id: int) -> Any:
-        spec = self._group_spec(key)
+        spec = self._group_spec(key, chat_id)
         typed = coerce(spec, value)
         await self.group_repository.set(chat_id, key, to_db(spec, typed))
         self._groups.setdefault(chat_id, {})[key] = typed
@@ -730,7 +851,7 @@ class SettingsService:
         """
         spec = get_spec(key)
         if chat_id is not None:
-            self._group_spec(key)
+            self._group_spec(key, chat_id)
             await self.group_repository.delete(chat_id, key)
             values = self._groups.get(chat_id)
             if values is not None:
@@ -798,7 +919,8 @@ class SettingsService:
             "overridden": self.is_overridden(key, chat_id),
             "sensitive": spec.sensitive,
             "per_group": spec.per_group,
-            "scope": "group" if chat_id is not None else "global",
+            "per_thread": spec.per_thread,
+            "scope": scope_name(chat_id),
             "options": self.options(key, chat_id, lang),
             "text_input": spec.allows_text_input,
         }

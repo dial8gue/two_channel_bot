@@ -93,6 +93,17 @@ class Config:
     webapp_port: int = 8080
     # Language of the admin panel and Mini App: auto | ru | en
     ui_language: str = "auto"
+    # Threads: dialogs with the LLM in topics of private chats with the bot
+    threads_enabled: bool = True
+    threads_access: str = "allowlist"  # admin | allowlist | all
+    threads_access_requests: bool = True
+    threads_history_messages: int = 20
+    threads_auto_title: bool = True
+    threads_retention_days: int = 30
+    # Limits for everyone except the admin; 0 = no limit
+    threads_user_debounce_seconds: int = 5
+    threads_user_daily_requests: int = 50
+    threads_user_daily_tokens: int = 200_000
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -169,6 +180,38 @@ class Config:
         ui_language = (os.getenv("UI_LANGUAGE") or "auto").strip().lower()
         if ui_language not in ("auto", "ru", "en"):
             raise ValueError(f"UI_LANGUAGE must be one of auto, ru, en, got: {ui_language}")
+        threads_enabled = cls._get_bool_env("THREADS_ENABLED", default=cls.threads_enabled)
+        threads_access = (os.getenv("THREADS_ACCESS") or cls.threads_access).strip().lower()
+        if threads_access not in ("admin", "allowlist", "all"):
+            raise ValueError(f"THREADS_ACCESS must be one of admin, allowlist, all, got: {threads_access}")
+        threads_access_requests = cls._get_bool_env(
+            "THREADS_ACCESS_REQUESTS", default=cls.threads_access_requests
+        )
+        threads_history_messages = cls._get_int_env(
+            "THREADS_HISTORY_MESSAGES", default=cls.threads_history_messages
+        )
+        threads_auto_title = cls._get_bool_env("THREADS_AUTO_TITLE", default=cls.threads_auto_title)
+        threads_retention_days = cls._get_int_env(
+            "THREADS_RETENTION_DAYS", default=cls.threads_retention_days
+        )
+        threads_user_debounce_seconds = cls._get_int_env(
+            "THREADS_USER_DEBOUNCE_SECONDS", default=cls.threads_user_debounce_seconds
+        )
+        threads_user_daily_requests = cls._get_int_env(
+            "THREADS_USER_DAILY_REQUESTS", default=cls.threads_user_daily_requests
+        )
+        threads_user_daily_tokens = cls._get_int_env(
+            "THREADS_USER_DAILY_TOKENS", default=cls.threads_user_daily_tokens
+        )
+        cls._validate_positive("THREADS_HISTORY_MESSAGES", threads_history_messages)
+        cls._validate_positive("THREADS_RETENTION_DAYS", threads_retention_days)
+        for key, value in (
+            ("THREADS_USER_DEBOUNCE_SECONDS", threads_user_debounce_seconds),
+            ("THREADS_USER_DAILY_REQUESTS", threads_user_daily_requests),
+            ("THREADS_USER_DAILY_TOKENS", threads_user_daily_tokens),
+        ):
+            if value < 0:
+                raise ValueError(f"Parameter '{key}' must not be negative, got: {value}")
         # Validate positive values
         cls._validate_positive("MAX_TOKENS", max_tokens)
         cls._validate_positive("INLINE_CONTEXT_MESSAGES", inline_context_messages)
@@ -252,6 +295,15 @@ class Config:
             webapp_host=webapp_host,
             webapp_port=webapp_port,
             ui_language=ui_language,
+            threads_enabled=threads_enabled,
+            threads_access=threads_access,
+            threads_access_requests=threads_access_requests,
+            threads_history_messages=threads_history_messages,
+            threads_auto_title=threads_auto_title,
+            threads_retention_days=threads_retention_days,
+            threads_user_debounce_seconds=threads_user_debounce_seconds,
+            threads_user_daily_requests=threads_user_daily_requests,
+            threads_user_daily_tokens=threads_user_daily_tokens,
         )
     
     @staticmethod

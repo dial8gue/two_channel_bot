@@ -25,6 +25,8 @@ from database.repository import (
     UserAliasRepository,
     GroupSettingsRepository
 )
+from database.thread_repository import ThreadRepository, ThreadUserRepository
+from services.thread_service import ThreadService
 from services.message_service import MessageService
 from services.analysis_service import AnalysisService
 from services.admin_service import AdminService
@@ -46,6 +48,7 @@ from bot.routers.group_panel_router import create_group_panel_router
 from bot.routers.user_router import create_user_router
 from bot.routers.ask_router import create_ask_router
 from bot.routers.guest_router import create_guest_router
+from bot.routers.thread_router import create_thread_router, ensure_topics_mode
 from bot.middlewares.collection_middleware import CollectionMiddleware
 from bot.middlewares.group_check_middleware import GroupCheckMiddleware
 from webapp import start_webapp
@@ -166,6 +169,10 @@ async def main() -> None:
             user_alias_repository=user_alias_repository
         )
 
+        thread_service = ThreadService(
+            ThreadRepository(db_connection), ThreadUserRepository(db_connection), config
+        )
+
         gender_service = GenderService(user_gender_repository)
         alias_service = AliasService(user_alias_repository)
         people_service = PeopleService(message_repository, user_alias_repository, user_gender_repository)
@@ -230,6 +237,8 @@ async def main() -> None:
         dp.include_router(create_user_router(config))
         # Admin panel must go before the ask router, which catches all private text
         dp.include_router(create_panel_router(config))
+        # Thread dialogs in private chats; the admin's one-shot answers stay in ask_router
+        dp.include_router(create_thread_router(config))
         # Ask router should be last - it catches all text messages
         dp.include_router(create_ask_router(config))
         
@@ -247,6 +256,7 @@ async def main() -> None:
         dp['gender_service'] = gender_service
         dp['alias_service'] = alias_service
         dp['people_service'] = people_service
+        dp['thread_service'] = thread_service
         dp['openai_client'] = openai_client
         dp['debounce_manager'] = debounce_manager
         dp['config'] = config
@@ -273,8 +283,14 @@ async def main() -> None:
                 ),
             )
         
+        if config.threads_enabled:
+            await ensure_topics_mode(bot)
+        
         async def on_setting_changed(key: str) -> None:
             """A new interface language also changes the admin's menus."""
+            if key == "threads_enabled" and settings_service.get(key):
+                await ensure_topics_mode(bot)
+                return
             if key != UI_LANGUAGE_KEY:
                 return
             groups = await admin_service.get_all_groups()
@@ -301,6 +317,7 @@ async def main() -> None:
                     "message_service": message_service,
                     "analysis_service": analysis_service,
                     "people_service": people_service,
+                    "thread_service": thread_service,
                 },
                 host=config.webapp_host,
                 port=config.webapp_port,

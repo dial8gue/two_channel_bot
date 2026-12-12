@@ -24,6 +24,8 @@ from .prompts import (
     build_question_user_prompt,
     build_aliases_block,
     build_genders_block,
+    build_thread_system_prompt,
+    THREAD_TITLE_SYSTEM_PROMPT,
 )
 
 
@@ -1382,6 +1384,98 @@ class OpenAIClient:
         except Exception as e:
             logger.error("Unexpected error while answering simple question", exc_info=True)
             raise OpenAIClientError(f"Ошибка: {str(e)}") from e
+
+    async def answer_in_thread(
+        self,
+        history: List[Dict[str, str]],
+        overrides: Optional[Mapping[str, Any]] = None,
+    ) -> tuple:
+        """
+        Answer the last turn of a thread dialog.
+
+        Args:
+            history: Dialog turns {"role": "user" | "assistant", "content": str},
+                oldest first; the last one is the new user message.
+            overrides: Settings of the threads profile (see ``effective``)
+
+        Returns:
+            (answer, total_tokens). ``answer`` is None when the model gave no usable text.
+
+        Raises:
+            OpenAIClientError: On API errors
+        """
+        try:
+            s = self.effective(overrides)
+            system_content = build_thread_system_prompt(s.persona)
+            if s.web_search_enabled:
+                system_content += WEB_SEARCH_RULE_SUFFIX.replace("\n4. ", "\n5. ", 1)
+                system_content += self._current_date_hint()
+            request_kwargs = {
+                "model": s.model,
+                "messages": [{"role": "system", "content": system_content}, *history],
+                "max_tokens": s.inline_max_tokens,
+                "temperature": s.inline_temperature,
+            }
+            request_kwargs.update(
+                self._extra_body_kwargs(
+                    s.inline_reasoning_effort, self._build_web_search_tool(s)
+                )
+            )
+            logger.info(
+                "Sending thread dialog to OpenAI",
+                extra={"turns": len(history), "model": s.model,
+                       "web_search_enabled": s.web_search_enabled},
+            )
+            response, answer = await self._create_main_completion(
+                "answer_in_thread", request_kwargs, s.inline_reasoning_effort
+            )
+            usage = getattr(response, "usage", None)
+            tokens = getattr(usage, "total_tokens", 0) or 0
+            if not isinstance(tokens, int):
+                tokens = 0
+            if s.web_search_enabled and answer:
+                self._log_web_search_usage("answer_in_thread", response)
+                sources_block = self._format_sources_block(self._extract_annotations(response))
+                if sources_block:
+                    answer = f"{answer}\n{sources_block}"
+            return answer, tokens
+
+        except RateLimitError as e:
+            logger.error("OpenAI rate limit exceeded", exc_info=True)
+            raise OpenAIClientError("Превышен лимит запросов. Попробуй позже.") from e
+        except APIConnectionError as e:
+            logger.error("OpenAI API connection error", exc_info=True)
+            raise OpenAIClientError("Не удалось подключиться к API.") from e
+        except OpenAIAPIError as e:
+            logger.error("OpenAI API error", exc_info=True)
+            raise OpenAIClientError(f"Ошибка API: {str(e)}") from e
+        except Exception as e:
+            logger.error("Unexpected error while answering in thread", exc_info=True)
+            raise OpenAIClientError(f"Ошибка: {str(e)}") from e
+
+    async def generate_thread_title(self, question: str, answer: str) -> Optional[str]:
+        """
+        Short title for a thread from its first exchange (classifier model).
+
+        Returns None on any error: the topic just keeps its name.
+        """
+        try:
+            response = await self.client.chat.completions.create(
+                model=self.classifier_model,
+                messages=[
+                    {"role": "system", "content": THREAD_TITLE_SYSTEM_PROMPT},
+                    {"role": "user", "content": f"Собеседник: {question[:1000]}\n\nОтвет: {answer[:1000]}"},
+                ],
+                max_tokens=40,
+                temperature=0.3,
+            )
+            title = (response.choices[0].message.content or "").strip()
+        except Exception as e:
+            logger.warning(f"Failed to generate thread title: {e}")
+            return None
+        title = title.splitlines()[0].strip().strip("«»\"'*").rstrip(".").strip() if title else ""
+        # Telegram limit for topic names
+        return title[:128] or None
 
     async def describe_image(
         self,

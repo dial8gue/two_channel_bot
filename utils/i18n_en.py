@@ -547,4 +547,142 @@ EN = {
     "Группа и её сообщения удалены из базы.":
         "➖ {user} removed the bot from the group “{title}” (ID: <code>{chat_id}</code>). "
         "The group and its messages were deleted from the database.",
+    # Threads: section, settings and commands
+    "🧵 Треды": "🧵 Threads",
+    "Диалоги с ботом в темах личного чата: доступ, история и лимиты.":
+        "Dialogs with the bot in topics of the private chat: access, history and limits.",
+    "Треды": "Threads",
+    "Отвечать в темах личного чата. Выключено — бот молчит в темах у всех, кроме админа.":
+        "Answer in topics of the private chat. Off: the bot is silent in topics for everyone except the admin.",
+    "Доступ": "Access",
+    "Кто кроме админа может общаться с ботом в тредах. "
+    "По списку — только разрешённые в разделе «Пользователи тредов».":
+        "Who besides the admin can talk to the bot in threads. "
+        "Allowlist: only users allowed in “Thread users”.",
+    "Только админ": "Admin only",
+    "По списку": "Allowlist",
+    "Все": "Everyone",
+    "Запросы доступа": "Access requests",
+    "Присылать админу запрос с кнопками, когда пишет пользователь не из списка.":
+        "Send the admin a request with buttons when a user outside the list writes.",
+    "История": "History",
+    "Сколько последних сообщений темы отправлять модели. Больше — дороже каждый ответ.":
+        "How many recent messages of the topic are sent to the model. More makes every answer pricier.",
+    "Названия тем": "Topic names",
+    "После первого ответа переименовать тему по смыслу, если имя дал Telegram.":
+        "After the first answer, give the topic a meaningful name if Telegram named it.",
+    "История темы без новых сообщений удаляется через этот срок. Бот не узнаёт, "
+    "что тему удалили в Telegram, поэтому её история живёт до этого срока.":
+        "History of a topic without new messages is deleted after this period. The bot is not told "
+        "when a topic is deleted in Telegram, so its history lives until then.",
+    "дн.": "days",
+    "Пауза между сообщениями одного пользователя. На админа не действует. 0 — без паузы.":
+        "Pause between messages of one user. Does not apply to the admin. 0 means no pause.",
+    "Запросов в сутки": "Requests per day",
+    "Лимит ответов одному пользователю за сутки. На админа не действует. 0 — без лимита.":
+        "Answers per user per day. Does not apply to the admin. 0 means no limit.",
+    "Токенов в сутки": "Tokens per day",
+    "Лимит токенов (запрос + ответ) одному пользователю за сутки. "
+    "На админа не действует. 0 — без лимита.":
+        "Tokens (request + answer) per user per day. Does not apply to the admin. 0 means no limit.",
+    "Эта настройка не меняется в профиле тредов.": "This setting cannot be changed in the threads profile.",
+    "Забыть историю темы": "Forget the topic history",
+    "Удалить тему": "Delete the topic",
+    # Threads: profile
+    "Профиль тредов": "Threads profile",
+    "<i>Профиль тредов</i>": "<i>Threads profile</i>",
+    "⬅️ Профиль тредов": "⬅️ Threads profile",
+    "⬅️ Треды": "⬅️ Threads",
+    "🎛️ Профиль тредов": "🎛️ Threads profile",
+    "🎛️ <b>Профиль тредов</b>": "🎛️ <b>Threads profile</b>",
+    "Модели и параметры ответов в тредах. Что не задано здесь, берётся из глобальных настроек.":
+        "Models and answer settings in threads. Anything not set here comes from the global settings.",
+    "<b>Своё в тредах</b>": "<b>Set for threads</b>",
+    "✎ — своё значение тредов, остальное как в глобальных настройках":
+        "✎ — set for threads, the rest follows the global settings",
+    "↩️ Треды снова используют глобальное значение": "↩️ Threads use the global value again",
+    "Треды снова используют глобальное значение": "Threads use the global value again",
+    "↩️ Треды снова используют глобальную персону": "↩️ Threads use the global persona again",
+    "своя для тредов": "custom for threads",
+    "Вернуть тредам глобальную персону?": "Give threads the global persona back?",
+    "Сохранить персону тредов": "Save threads persona",
+    "♻️ <b>Сбросить профиль тредов?</b>\n\n"
+    "Своих значений: {count}. Треды снова будут работать по глобальным настройкам.":
+        "♻️ <b>Reset the threads profile?</b>\n\n"
+        "Custom values: {count}. Threads will follow the global settings again.",
+    "♻️ Сбросить профиль тредов": "♻️ Reset the threads profile",
+    "Сбросить профиль тредов? Треды снова будут работать по глобальным настройкам.":
+        "Reset the threads profile? Threads will follow the global settings again.",
+    "Профиль тредов сброшен": "Threads profile reset",
+    "Треды недоступны": "Threads are unavailable",
+    # Threads: users
+    "Тем: {threads} · пользователей: {users} · сообщений: {messages}\n"
+    "Сегодня: запросов {requests}, токенов {tokens}\n"
+    "Список: разрешено {allowed}, ждут {pending}, заблокировано {blocked}":
+        "Topics: {threads} · users: {users} · messages: {messages}\n"
+        "Today: {requests} requests, {tokens} tokens\n"
+        "List: {allowed} allowed, {pending} waiting, {blocked} blocked",
+    "👤 Пользователи тредов": "👤 Thread users",
+    "👤 <b>Пользователи тредов</b> ({count})\n"
+    "Доступ: {mode}\n\n"
+    "✅ — разрешён, ⏳ — ждёт решения, ⛔ — заблокирован. Число — тем у пользователя.\n"
+    "Чтобы разрешить доступ заранее, пришли id пользователя.":
+        "👤 <b>Thread users</b> ({count})\n"
+        "Access: {mode}\n\n"
+        "✅ allowed, ⏳ waiting for a decision, ⛔ blocked. The number is the user's topics.\n"
+        "To allow someone in advance, send their user id.",
+    "Пока никто не писал боту.": "Nobody has written to the bot yet.",
+    "Нужен числовой id пользователя.": "A numeric user id is needed.",
+    "Доступ разрешён": "Access allowed",
+    "Пользователь заблокирован": "User blocked",
+    "Пользователь убран из списка": "User removed from the list",
+    "ID: <code>{user_id}</code>\n"
+    "Статус: {status}\n"
+    "Тем: {threads} · сообщений: {messages}\n"
+    "Сегодня: запросов {requests}, токенов {tokens}":
+        "ID: <code>{user_id}</code>\n"
+        "Status: {status}\n"
+        "Topics: {threads} · messages: {messages}\n"
+        "Today: {requests} requests, {tokens} tokens",
+    "✅ разрешён": "✅ allowed",
+    "⛔ заблокирован": "⛔ blocked",
+    "⏳ ждёт решения": "⏳ waiting for a decision",
+    "нет в списке": "not in the list",
+    "✅ Разрешить": "✅ Allow",
+    "⛔ Заблокировать": "⛔ Block",
+    "➖ Убрать из списка": "➖ Remove from the list",
+    "🗑️ Забыть треды": "🗑️ Forget threads",
+    "🗑️ <b>Забыть треды {name}?</b>\n\n"
+    "Бот удалит из базы историю всех тем пользователя ({count}). "
+    "Сами темы в Telegram останутся, но бот начнёт их с чистого листа.":
+        "🗑️ <b>Forget the threads of {name}?</b>\n\n"
+        "The bot will delete the history of all the user's topics ({count}) from the database. "
+        "The topics stay in Telegram, but the bot will start them from scratch.",
+    "🗑️ Да, забыть": "🗑️ Yes, forget",
+    "Забыто тем: {count}": "Topics forgotten: {count}",
+    "Забыть": "Forget",
+    "История тем удалена": "Topic history deleted",
+    "Удалить из базы историю всех тем {name}? Сами темы в Telegram останутся.":
+        "Delete the history of all topics of {name} from the database? The topics stay in Telegram.",
+    "id пользователя": "user id",
+    "Разрешить": "Allow",
+    "Разрешить заранее": "Allow in advance",
+    "Пользователь получит доступ, как только напишет боту.": "The user gets access as soon as they write to the bot.",
+    "Сегодня": "Today",
+    "Всего": "Total",
+    "Запросов": "Requests",
+    "Токенов": "Tokens",
+    "Тем": "Topics",
+    "Пользователей": "Users",
+    "Список доступа": "Access list",
+    "Число справа — тем у пользователя.": "The number on the right is the user's topics.",
+    "Использование": "Usage",
+    "Запросов сегодня": "Requests today",
+    "Токенов сегодня": "Tokens today",
+    "Неизвестный статус": "Unknown status",
+    # Threads: access requests sent to the admin
+    "🙋 <a href=\"tg://user?id={user_id}\">{name}</a> просит доступ к тредам.":
+        "🙋 <a href=\"tg://user?id={user_id}\">{name}</a> asks for access to threads.",
+    "✅ Доступ разрешён": "✅ Access allowed",
+    "⛔ Пользователь заблокирован": "⛔ User blocked",
 }

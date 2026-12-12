@@ -135,6 +135,56 @@ class DatabaseConnection:
                 )
             """)
 
+            # Threads: topics of private chats with the bot, each one is a dialog
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS threads (
+                    chat_id INTEGER NOT NULL,
+                    thread_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    title TEXT,
+                    title_is_implicit INTEGER NOT NULL DEFAULT 0,
+                    auto_titled INTEGER NOT NULL DEFAULT 0,
+                    created_at DATETIME NOT NULL,
+                    last_activity_at DATETIME NOT NULL,
+                    PRIMARY KEY (chat_id, thread_id)
+                )
+            """)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS thread_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    thread_id INTEGER NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                    content TEXT NOT NULL,
+                    message_ids TEXT NOT NULL DEFAULT '',
+                    created_at DATETIME NOT NULL
+                )
+            """)
+            await conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_thread_messages_thread
+                ON thread_messages(chat_id, thread_id, id)
+            """)
+            # Who may talk to the bot in threads (status: allowed | blocked | pending)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS thread_users (
+                    user_id INTEGER PRIMARY KEY,
+                    status TEXT NOT NULL CHECK (status IN ('allowed', 'blocked', 'pending')),
+                    name TEXT,
+                    updated_at DATETIME NOT NULL
+                )
+            """)
+            # Daily usage per user; kept apart from the history, so deleting a
+            # thread does not reset the limits
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS thread_usage (
+                    user_id INTEGER NOT NULL,
+                    day TEXT NOT NULL,
+                    requests INTEGER NOT NULL DEFAULT 0,
+                    tokens INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (user_id, day)
+                )
+            """)
+
             await conn.commit()
             logger.info(f"Database initialized successfully at {self.db_path}")
             

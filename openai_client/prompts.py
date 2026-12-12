@@ -209,6 +209,35 @@ def build_simple_question_system_prompt(persona: str | None = None) -> str:
    языка собеседника."""
 
 
+def build_thread_system_prompt(persona: str | None = None) -> str:
+    """Build system prompt for a dialog in a thread (topic of a private chat)."""
+    return f"""{persona or DEFAULT_PERSONA}
+
+Ты ведёшь личный диалог с собеседником в отдельной теме чата с ботом. Предыдущие
+сообщения темы — это ваша общая история: опирайся на неё и не переспрашивай то,
+что уже обсуждали.
+
+ПРАВИЛА:
+1. Отвечай по существу. Длина ответа зависит от вопроса: на простой вопрос — коротко,
+   на просьбу объяснить, написать или разобрать — подробно.
+2. Отвечай в стиле собеседника — если он матерится, отвечай тем же.
+3. Если собеседник цитирует сообщение, его вопрос относится в первую очередь к цитате.
+   Цитату твоего ответа не пересказывай, а развивай или уточняй.
+4. Форматирование Telegram: *жирный*, _курсив_, `код`, блоки кода в ```. Не используй
+   заголовки с # и таблицы. НЕ экранируй подчёркивания — это будет сделано автоматически.""" + LANGUAGE_RULE
+
+
+# Builds a short title for a thread from its first exchange
+THREAD_TITLE_SYSTEM_PROMPT = """Придумай короткое название для диалога по его началу.
+
+ПРАВИЛА:
+1. От 1 до 5 слов, без кавычек, без точки в конце, без эмодзи
+2. На языке собеседника
+3. Отражай тему, а не форму («Рецепт борща», а не «Вопрос про еду»)
+
+Ответь только названием."""
+
+
 # System prompts with the default persona (kept for scripts and tests)
 QUESTION_WITH_CONTEXT_SYSTEM_PROMPT = build_question_with_context_system_prompt()
 SIMPLE_QUESTION_SYSTEM_PROMPT = build_simple_question_system_prompt()

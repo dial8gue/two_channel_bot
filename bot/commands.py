@@ -32,7 +32,8 @@ GROUP_COMMANDS: List[BotCommand] = [
 
 # Everyone in a private chat with the bot
 PRIVATE_COMMANDS: List[BotCommand] = [
-    BotCommand(command="ask", description="Задать вопрос боту"),
+    BotCommand(command="clear", description="Забыть историю темы"),
+    BotCommand(command="delete", description="Удалить тему"),
 ]
 
 
@@ -43,6 +44,8 @@ def admin_private_commands(lang: str = LANG_RU) -> List[BotCommand]:
         BotCommand(command="analyze", description=tr("Анализ сообщений", lang)),
         BotCommand(command="stats", description=tr("Статистика базы", lang)),
         BotCommand(command="ask", description=tr("Задать вопрос боту", lang)),
+        BotCommand(command="clear", description=tr("Забыть историю темы", lang)),
+        BotCommand(command="delete", description=tr("Удалить тему", lang)),
     ]
 
 

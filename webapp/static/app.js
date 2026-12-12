@@ -8,6 +8,8 @@ const PERSONA_KEY = "persona";
 const PERSONA_MAX = 2000;
 const PERIODS = [1, 3, 6, 12, 24];
 const UI_LANGUAGE_KEY = "ui_language";
+// Chat id of the threads profile in the group settings API
+const THREADS_SCOPE = 0;
 
 let state = null;
 
@@ -403,9 +405,9 @@ async function resetSetting(key, chatId) {
   if (info.scope === "global") replaceSetting(info);
   if (key === UI_LANGUAGE_KEY) await applyLanguage();
   haptic("success");
-  toast(info.scope === "group"
-    ? t("Группа снова использует глобальное значение")
-    : t("Возвращено значение из .env"));
+  toast(info.scope === "group" ? t("Группа снова использует глобальное значение")
+    : info.scope === "threads" ? t("Треды снова используют глобальное значение")
+      : t("Возвращено значение из .env"));
   return info;
 }
 
@@ -430,7 +432,7 @@ function homeScreen() {
 
 function overrideBadge(info) {
   if (!info.overridden) return null;
-  return info.scope === "group" ? t("своё") : t("изменено");
+  return info.scope === "global" ? t("изменено") : t("своё");
 }
 
 /** Value of the main setting of a section, for its row (the rest is inside). */
@@ -460,10 +462,17 @@ function sectionCell(sec, chatId) {
 async function sectionScreen(sectionId, chatId) {
   const { title, sections } = await settingSections(chatId);
   const sec = sections.find((s) => s.id === sectionId);
-  return [
+  const nodes = [
     head(plain(sec.title), title),
     section({ footer: sec.description }, ...sec.settings.map((info) => settingCell(info, chatId))),
   ];
+  if (sectionId === "threads" && (chatId === undefined || chatId === null)) {
+    nodes.push(section({},
+      navCell(t("🎛️ Профиль тредов"), threadsProfileScreen),
+      navCell(t("👤 Пользователи тредов"), threadUsersScreen),
+    ));
+  }
+  return nodes;
 }
 
 function settingCell(info, chatId) {
@@ -503,7 +512,7 @@ async function toggleSetting(info, input, chatId) {
 async function settingScreen(key, chatId) {
   const info = await settingInfo(key, chatId);
   if (info.kind === "text") return personaScreen(info, chatId);
-  const isGroup = info.scope === "group";
+  const isGroup = info.scope !== "global";
   const save = (value) => saveSetting(key, value, chatId).then(refresh);
 
   // The current value is visible as a check mark when it is one of the options
@@ -577,12 +586,14 @@ async function settingScreen(key, chatId) {
 
 function personaStatus(info) {
   if (info.scope === "group") return info.overridden ? t("своя для группы") : t("как в глобальных");
+  if (info.scope === "threads") return info.overridden ? t("своя для тредов") : t("как в глобальных");
   return info.overridden ? t("своя") : t("стандартная");
 }
 
 /** Persona text editor, saved with the Telegram MainButton. */
 function personaScreen(info, chatId) {
-  const isGroup = info.scope === "group";
+  const isGroup = info.scope !== "global";
+  const isThreads = info.scope === "threads";
   const initial = info.value || "";
   const textarea = h("textarea", { value: initial });
   const counter = h("span", { class: "counter" });
@@ -603,7 +614,8 @@ function personaScreen(info, chatId) {
       ...iconTitle(isGroup ? t("↩️ Как в глобальных") : t("↩️ Стандартная персона")),
       tone: "accent",
       onClick: async (button) => {
-        const question = isGroup ? t("Вернуть группе глобальную персону?") : t("Вернуть стандартную персону?");
+        const question = isThreads ? t("Вернуть тредам глобальную персону?")
+          : isGroup ? t("Вернуть группе глобальную персону?") : t("Вернуть стандартную персону?");
         if (!(await confirmAction(question, t("Вернуть")))) return;
         busy(button, () => resetSetting(PERSONA_KEY, chatId).then(refresh)).catch(showError);
       },
@@ -612,7 +624,8 @@ function personaScreen(info, chatId) {
   return {
     nodes,
     onShow: () => {
-      mainButton.set(isGroup ? t("Сохранить персону группы") : t("Сохранить персону"),
+      mainButton.set(isThreads ? t("Сохранить персону тредов")
+        : isGroup ? t("Сохранить персону группы") : t("Сохранить персону"),
         () => saveSetting(PERSONA_KEY, textarea.value, chatId).then(refresh), false);
       update();
     },
@@ -697,6 +710,134 @@ async function groupSettingsScreen(chatId) {
       },
     })));
   }
+  return nodes;
+}
+
+// ------------------------------------------------------------------ threads
+
+/** Models and answer settings of threads on top of the global ones. */
+async function threadsProfileScreen() {
+  const data = await groupSettings(THREADS_SCOPE);
+  const footer = t("Модели и параметры ответов в тредах. Что не задано здесь, берётся из глобальных настроек.") + " " +
+    (data.overridden ? t("Своих значений: {count}.", { count: data.overridden }) : t("Своих значений пока нет."));
+  const nodes = [
+    head(plain(t("🎛️ Профиль тредов"))),
+    section({ footer }, ...data.sections.map((sec) => sectionCell(sec, THREADS_SCOPE))),
+  ];
+  if (data.overridden) {
+    nodes.push(section({}, cell({
+      ...iconTitle(t("♻️ Сбросить профиль тредов")),
+      tone: "destructive",
+      onClick: async (button) => {
+        if (!(await confirmAction(t("Сбросить профиль тредов? Треды снова будут работать по глобальным настройкам."),
+          t("Сбросить")))) return;
+        busy(button, () => api(`groups/${THREADS_SCOPE}/settings_reset`, { confirm: true }))
+          .then(() => { haptic("success"); toast(t("Профиль тредов сброшен")); return refresh(); })
+          .catch(showError);
+      },
+    })));
+  }
+  return nodes;
+}
+
+// Labels are source strings (marked with N_), translated when drawn
+const THREAD_STATUS = {
+  allowed: N_("✅ разрешён"),
+  pending: N_("⏳ ждёт решения"),
+  blocked: N_("⛔ заблокирован"),
+};
+
+function threadStatus(status) {
+  return status in THREAD_STATUS ? t(THREAD_STATUS[status]) : t("нет в списке");
+}
+
+async function threadUsersScreen() {
+  const { stats, users } = await api("threads");
+  const input = h("input", { type: "text", inputMode: "numeric", placeholder: t("id пользователя"), autocomplete: "off" });
+  const add = h("button", { type: "button", class: "action" }, t("Разрешить"));
+  add.addEventListener("click", () => {
+    const value = input.value.trim();
+    if (!/^\d+$/.test(value)) { showError(new Error(t("Нужен числовой id пользователя."))); return; }
+    busy(add, () => api("threads/users", { user_id: value }))
+      .then((card) => { haptic("success"); toast(t("Доступ разрешён")); return go(() => threadUserScreen(card.user_id)); })
+      .catch(showError);
+  });
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") add.click(); });
+
+  const line = (label, value) => cell({ title: label, value });
+  return [
+    head(plain(t("👤 Пользователи тредов"))),
+    section({ header: t("Сегодня") },
+      line(t("Запросов"), stats.requests_today),
+      line(t("Токенов"), stats.tokens_today),
+    ),
+    section({ header: t("Всего") },
+      line(t("Тем"), stats.threads),
+      line(t("Пользователей"), stats.users),
+      line(t("Сообщений"), stats.messages),
+    ),
+    users.length
+      ? section({ header: t("Список доступа"), footer: t("Число справа — тем у пользователя.") },
+        ...users.map((user) => cell({
+          title: user.name,
+          subtitle: threadStatus(user.status),
+          value: user.threads,
+          chevron: true,
+          onClick: () => go(() => threadUserScreen(user.user_id)),
+        })))
+      : h("div", { class: "empty" }, t("Пока никто не писал боту.")),
+    section({
+      header: t("Разрешить заранее"),
+      footer: t("Пользователь получит доступ, как только напишет боту."),
+    }, h("div", { class: "cell field" }, input, add)),
+  ];
+}
+
+async function threadUserScreen(userId) {
+  const card = await api(`threads/users/${userId}`);
+  const base = `threads/users/${userId}/`;
+  const run = (button, path, body, message) => busy(button, () => api(base + path, body))
+    .then(() => { haptic("success"); if (message) toast(message); return refresh(); })
+    .catch(showError);
+
+  const nodes = [
+    head(card.name, `ID ${card.user_id} · ${threadStatus(card.status)}`),
+    section({ header: t("Доступ") }, ...[["allowed", N_("✅ Разрешить")], ["blocked", N_("⛔ Заблокировать")]]
+      .map(([status, label]) => cell({
+        title: t(label),
+        check: card.status === status,
+        onClick: card.status === status ? null : (button) => {
+          selectionHaptic();
+          run(button, "status", { status }, status === "allowed" ? t("Доступ разрешён") : t("Пользователь заблокирован"));
+        },
+      }))),
+    section({ header: t("Использование") },
+      cell({ title: t("Тем"), value: card.threads }),
+      cell({ title: t("Сообщений"), value: card.messages }),
+      cell({ title: t("Запросов сегодня"), value: card.requests_today }),
+      cell({ title: t("Токенов сегодня"), value: card.tokens_today }),
+    ),
+  ];
+  const actions = [];
+  if (card.status) {
+    actions.push(cell({
+      ...iconTitle(t("➖ Убрать из списка")),
+      tone: "accent",
+      onClick: (button) => run(button, "remove", {}, t("Пользователь убран из списка")),
+    }));
+  }
+  if (card.threads) {
+    actions.push(cell({
+      ...iconTitle(t("🗑️ Забыть треды")),
+      tone: "destructive",
+      onClick: async (button) => {
+        const question = t("Удалить из базы историю всех тем {name}? Сами темы в Telegram останутся.", { name: card.name });
+        if (!(await confirmAction(question, t("Забыть")))) return;
+        run(button, "forget", { confirm: true }, t("История тем удалена"));
+      },
+    }));
+  }
+  if (actions.length) nodes.push(section({}, ...actions));
   return nodes;
 }
 

@@ -30,6 +30,7 @@ PY_FILES = [
     "bot/routers/group_panel_router.py",
     "bot/routers/admin_router.py",
     "bot/routers/message_router.py",
+    "bot/routers/thread_router.py",
     "bot/commands.py",
     "bot/main.py",
     "webapp/server.py",

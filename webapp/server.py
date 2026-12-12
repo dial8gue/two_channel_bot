@@ -12,6 +12,7 @@ language; GET /api/i18n hands the translation table to the frontend.
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from aiohttp import web
@@ -19,8 +20,9 @@ from aiohttp import web
 from bot.analysis_sender import start_analysis_in_background
 from bot.group_actions import leave_group
 from services.settings_service import (
-    SECTIONS, SETTINGS_BY_KEY, group_sections, group_specs, section_specs,
+    SECTIONS, SETTINGS_BY_KEY, THREADS_SCOPE, scope_sections, scope_specs, section_specs,
 )
+from services.thread_service import ALLOWED, BLOCKED, PENDING
 from utils.i18n import error_text, lang_for, messages, tr, ui_language_setting
 from webapp.auth import AuthError, authenticate
 
@@ -188,28 +190,37 @@ async def _group_or_error(request: web.Request):
         chat_id = int(request.match_info["chat_id"])
     except ValueError:
         return None, _fail(request, "Некорректный chat_id")
+    if chat_id == THREADS_SCOPE:
+        # The threads profile shares the group settings API under chat id 0
+        return chat_id, SimpleNamespace(title=tr("Профиль тредов", _lang(request)))
     group = await _deps(request)["admin_service"].get_group(chat_id)
     if group is None:
         return None, _fail(request, "Группа не найдена", status=404)
     return chat_id, group
 
 
+def _scope_allows(spec, chat_id: int) -> bool:
+    return spec.per_thread if chat_id == THREADS_SCOPE else spec.per_group
+
+
 def _group_settings_json(settings, chat_id: int, title: str, lang: str) -> Dict[str, Any]:
     return {
         "chat_id": chat_id,
         "title": title,
+        "scope": "threads" if chat_id == THREADS_SCOPE else "group",
         "overridden": len(settings.overridden_keys(chat_id)),
         "sections": [
             {
                 "id": section.id,
                 "title": tr(section.title, lang),
                 "description": tr(section.description, lang),
-                "primary": _primary_key(section, group_specs(section.id)),
+                "primary": _primary_key(section, scope_specs(chat_id, section.id)),
                 "settings": [
-                    settings.describe(spec.key, chat_id, lang=lang) for spec in group_specs(section.id)
+                    settings.describe(spec.key, chat_id, lang=lang)
+                    for spec in scope_specs(chat_id, section.id)
                 ],
             }
-            for section in group_sections()
+            for section in scope_sections(chat_id)
         ],
     }
 
@@ -228,7 +239,7 @@ async def set_group_setting(request: web.Request) -> web.Response:
         return group
     key = request.match_info["key"]
     spec = SETTINGS_BY_KEY.get(key)
-    if spec is None or not spec.per_group:
+    if spec is None or not _scope_allows(spec, chat_id):
         return _fail(request, "Эту настройку нельзя менять для группы", status=404)
     body = await _json(request)
     if "value" not in body:
@@ -251,7 +262,7 @@ async def reset_group_setting(request: web.Request) -> web.Response:
         return group
     key = request.match_info["key"]
     spec = SETTINGS_BY_KEY.get(key)
-    if spec is None or not spec.per_group:
+    if spec is None or not _scope_allows(spec, chat_id):
         return _fail(request, "Эту настройку нельзя менять для группы", status=404)
     settings = _deps(request)["settings_service"]
     await settings.reset(key, chat_id=chat_id)
@@ -449,6 +460,76 @@ async def set_gender(request: web.Request) -> web.Response:
     return web.json_response(_person_json(person))
 
 
+def _thread_service(request: web.Request):
+    service = _deps(request).get("thread_service")
+    if service is None:
+        raise web.HTTPNotFound(
+            text=json.dumps({"error": tr("Треды недоступны", _lang(request))}, ensure_ascii=False),
+            content_type="application/json",
+        )
+    return service
+
+
+async def get_threads(request: web.Request) -> web.Response:
+    """Statistics of threads and the list of their users."""
+    service = _thread_service(request)
+    return web.json_response({"stats": await service.stats(), "users": await service.list_users()})
+
+
+async def get_thread_user(request: web.Request) -> web.Response:
+    return web.json_response(await _thread_service(request).user_card(_user_id(request)))
+
+
+async def add_thread_user(request: web.Request) -> web.Response:
+    """Allow a user by id before they write to the bot."""
+    body = await _json(request)
+    try:
+        user_id = int(str(body.get("user_id", "")).strip())
+    except ValueError:
+        return _fail(request, "Нужен числовой id пользователя.")
+    if user_id <= 0:
+        return _fail(request, "Нужен числовой id пользователя.")
+    service = _thread_service(request)
+    await service.set_user_status(user_id, ALLOWED)
+    return web.json_response(await service.user_card(user_id))
+
+
+async def set_thread_user_status(request: web.Request) -> web.Response:
+    body = await _json(request)
+    status = body.get("status")
+    if status not in (ALLOWED, BLOCKED):
+        return _fail(request, "Неизвестный статус")
+    service = _thread_service(request)
+    user_id = _user_id(request)
+    previous = await service.get_user(user_id)
+    await service.set_user_status(user_id, status)
+    if status == ALLOWED and previous is not None and previous.status == PENDING:
+        from bot.routers.thread_router import notify_user_granted
+        await notify_user_granted(_deps(request)["bot"], user_id)
+    logger.info("Thread user status changed from Mini App",
+                extra={"user_id": user_id, "status": status, "admin_id": request["user_id"]})
+    return web.json_response(await service.user_card(user_id))
+
+
+async def remove_thread_user(request: web.Request) -> web.Response:
+    service = _thread_service(request)
+    user_id = _user_id(request)
+    await service.remove_user(user_id)
+    return web.json_response(await service.user_card(user_id))
+
+
+async def forget_thread_user(request: web.Request) -> web.Response:
+    body = await _json(request)
+    if body.get("confirm") is not True:
+        return _fail(request, "Нужно подтверждение")
+    service = _thread_service(request)
+    user_id = _user_id(request)
+    removed = await service.forget_user_threads(user_id)
+    card = await service.user_card(user_id)
+    card["removed"] = removed
+    return web.json_response(card)
+
+
 # ---------------------------------------------------------------------- #
 # Application                                                            #
 # ---------------------------------------------------------------------- #
@@ -487,6 +568,12 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     app.router.add_post("/api/people/{user_id}/aliases/remove", remove_alias)
     app.router.add_post("/api/people/{user_id}/aliases/clear", clear_aliases)
     app.router.add_post("/api/people/{user_id}/gender", set_gender)
+    app.router.add_get("/api/threads", get_threads)
+    app.router.add_post("/api/threads/users", add_thread_user)
+    app.router.add_get("/api/threads/users/{user_id}", get_thread_user)
+    app.router.add_post("/api/threads/users/{user_id}/status", set_thread_user_status)
+    app.router.add_post("/api/threads/users/{user_id}/remove", remove_thread_user)
+    app.router.add_post("/api/threads/users/{user_id}/forget", forget_thread_user)
     return app
 
 
