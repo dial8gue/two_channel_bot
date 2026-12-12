@@ -13,7 +13,9 @@ from aiohttp import web
 
 from bot.analysis_sender import start_analysis_in_background
 from bot.group_actions import leave_group
-from services.settings_service import SECTIONS, SETTINGS_BY_KEY, section_specs
+from services.settings_service import (
+    SECTIONS, SETTINGS_BY_KEY, group_sections, group_specs, section_specs,
+)
 from webapp.auth import AuthError, authenticate
 
 
@@ -136,6 +138,95 @@ async def reset_setting(request: web.Request) -> web.Response:
     return web.json_response(settings.describe(key))
 
 
+async def _group_or_error(request: web.Request):
+    """(chat_id, group) of the URL, or (None, error response)."""
+    try:
+        chat_id = int(request.match_info["chat_id"])
+    except ValueError:
+        return None, _error("Некорректный chat_id")
+    group = await _deps(request)["admin_service"].get_group(chat_id)
+    if group is None:
+        return None, _error("Группа не найдена", status=404)
+    return chat_id, group
+
+
+def _group_settings_json(settings, chat_id: int, title: str) -> Dict[str, Any]:
+    return {
+        "chat_id": chat_id,
+        "title": title,
+        "overridden": len(settings.overridden_keys(chat_id)),
+        "sections": [
+            {
+                "id": section.id,
+                "title": section.title,
+                "description": section.description,
+                "settings": [settings.describe(spec.key, chat_id) for spec in group_specs(section.id)],
+            }
+            for section in group_sections()
+        ],
+    }
+
+
+async def get_group_settings(request: web.Request) -> web.Response:
+    chat_id, group = await _group_or_error(request)
+    if chat_id is None:
+        return group
+    settings = _deps(request)["settings_service"]
+    return web.json_response(_group_settings_json(settings, chat_id, group.title))
+
+
+async def set_group_setting(request: web.Request) -> web.Response:
+    chat_id, group = await _group_or_error(request)
+    if chat_id is None:
+        return group
+    key = request.match_info["key"]
+    spec = SETTINGS_BY_KEY.get(key)
+    if spec is None or not spec.per_group:
+        return _error("Эту настройку нельзя менять для группы", status=404)
+    body = await _json(request)
+    if "value" not in body:
+        return _error("Нет поля value")
+    settings = _deps(request)["settings_service"]
+    try:
+        await settings.set(key, body["value"], chat_id=chat_id)
+    except ValueError as e:
+        return _error(str(e))
+    logger.info(
+        "Group setting changed from Mini App",
+        extra={"chat_id": chat_id, "key": key, "admin_id": request["user_id"]},
+    )
+    return web.json_response(settings.describe(key, chat_id))
+
+
+async def reset_group_setting(request: web.Request) -> web.Response:
+    chat_id, group = await _group_or_error(request)
+    if chat_id is None:
+        return group
+    key = request.match_info["key"]
+    spec = SETTINGS_BY_KEY.get(key)
+    if spec is None or not spec.per_group:
+        return _error("Эту настройку нельзя менять для группы", status=404)
+    settings = _deps(request)["settings_service"]
+    await settings.reset(key, chat_id=chat_id)
+    return web.json_response(settings.describe(key, chat_id))
+
+
+async def reset_group_settings(request: web.Request) -> web.Response:
+    chat_id, group = await _group_or_error(request)
+    if chat_id is None:
+        return group
+    body = await _json(request)
+    if body.get("confirm") is not True:
+        return _error("Нужно подтверждение")
+    settings = _deps(request)["settings_service"]
+    await settings.reset_group(chat_id)
+    logger.info(
+        "Group settings reset from Mini App",
+        extra={"chat_id": chat_id, "admin_id": request["user_id"]},
+    )
+    return web.json_response(_group_settings_json(settings, chat_id, group.title))
+
+
 async def _chat_counts(deps) -> Dict[int, int]:
     chats = await deps["message_service"].get_available_chats()
     return {chat["chat_id"]: chat["message_count"] for chat in chats}
@@ -145,12 +236,14 @@ async def get_groups(request: web.Request) -> web.Response:
     deps = _deps(request)
     counts = await _chat_counts(deps)
     groups = await deps["admin_service"].get_all_groups()
+    settings = deps["settings_service"]
     return web.json_response([
         {
             "chat_id": group.chat_id,
             "title": group.title,
             "enabled": group.is_enabled,
             "messages": counts.get(group.chat_id, 0),
+            "overridden": len(settings.overridden_keys(group.chat_id)),
         }
         for group in groups
     ])
@@ -336,6 +429,10 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     app.router.add_get("/api/groups", get_groups)
     app.router.add_post("/api/groups/{chat_id}/toggle", toggle_group)
     app.router.add_post("/api/groups/{chat_id}/leave", leave_group_handler)
+    app.router.add_get("/api/groups/{chat_id}/settings", get_group_settings)
+    app.router.add_post("/api/groups/{chat_id}/settings_reset", reset_group_settings)
+    app.router.add_post("/api/groups/{chat_id}/settings/{key}", set_group_setting)
+    app.router.add_post("/api/groups/{chat_id}/settings/{key}/reset", reset_group_setting)
     app.router.add_post("/api/maintenance/clear_sticker_cache", clear_sticker_cache)
     app.router.add_post("/api/maintenance/clear_db", clear_database)
     app.router.add_post("/api/analyze", run_analysis)

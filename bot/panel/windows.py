@@ -5,7 +5,7 @@ Setting screens are generated from the registry in services/settings_service.py:
 a new SettingSpec shows up in its section without changes here.
 """
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from aiogram import Bot, F
 from aiogram.enums import ContentType, ParseMode
@@ -26,7 +26,8 @@ from bot.panel.widgets import (
 )
 from services.settings_service import (
     KIND_BOOL, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
-    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS, SECTIONS_BY_ID, get_spec, section_specs,
+    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS, SECTIONS_BY_ID, get_spec, group_sections,
+    group_specs, section_specs,
 )
 
 
@@ -34,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 ANALYSIS_PERIODS = (1, 3, 6, 12, 24)
 PERSONA_KEY = "persona"
+# dialog_data key: chat id of the group whose settings are edited (None = global)
+SCOPE_KEY = "scope_chat"
 # Telegram limit for copy_text buttons
 COPY_TEXT_LIMIT = 256
 LIST_TEXT_LIMIT = 1500
@@ -69,6 +72,22 @@ def _err(text: str) -> str:
 async def _group_titles(manager: DialogManager) -> Dict[int, str]:
     groups = await _data(manager, "admin_service").get_all_groups()
     return {group.chat_id: group.title for group in groups}
+
+
+def _scope(manager: DialogManager) -> Optional[int]:
+    """Chat id of the group whose settings are edited, None for global settings."""
+    return manager.dialog_data.get(SCOPE_KEY)
+
+
+async def _scope_title(manager: DialogManager, chat_id: int) -> str:
+    group = await _data(manager, "admin_service").get_group(chat_id)
+    return group.title if group else str(chat_id)
+
+
+async def on_dialog_start(start_data: Any, manager: DialogManager) -> None:
+    """Deep links pass the screen state (group, setting) as start data."""
+    if isinstance(start_data, dict):
+        manager.dialog_data.update(start_data)
 
 
 async def _delete_quietly(message: Message) -> None:
@@ -115,6 +134,8 @@ async def main_getter(dialog_manager: DialogManager, settings_service, admin_ser
 
 
 async def on_section_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    # The main menu always edits global settings
+    manager.dialog_data.pop(SCOPE_KEY, None)
     if item_id == PERSONA_KEY:
         await manager.switch_to(Panel.persona)
         return
@@ -134,10 +155,12 @@ async def on_close(callback: CallbackQuery, button: Button, manager: DialogManag
 
 async def section_getter(dialog_manager: DialogManager, settings_service, **_):
     section = SECTIONS_BY_ID[dialog_manager.dialog_data.get("section", "models")]
+    chat_id = _scope(dialog_manager)
+    specs = group_specs(section.id) if chat_id is not None else section_specs(section.id)
     lines: List[str] = []
     items: List[Dict[str, Any]] = []
-    for spec in section_specs(section.id):
-        info = settings_service.describe(spec.key)
+    for spec in specs:
+        info = settings_service.describe(spec.key, chat_id)
         mark = " ✎" if info["overridden"] else ""
         lines.append(f"• {esc(spec.label)}: <code>{esc(info['display'])}</code>{mark}")
         if spec.kind == KIND_BOOL:
@@ -153,13 +176,32 @@ async def section_getter(dialog_manager: DialogManager, settings_service, **_):
                 "text": short(f"{spec.label}: {info['display']}"),
                 "style": None,
             })
+    if chat_id is None:
+        title = f"<b>{esc(section.title)}</b>"
+        legend = "✎ — задано в панели, остальное из .env"
+    else:
+        group_title = await _scope_title(dialog_manager, chat_id)
+        title = f"<b>{esc(section.title)} · {esc(group_title)}</b>"
+        legend = "✎ — своё значение группы, остальное как в глобальных настройках"
     text = (
-        f"<b>{esc(section.title)}</b>\n{esc(section.description)}\n\n"
+        f"{title}\n{esc(section.description)}\n\n"
         + "\n".join(lines)
-        + "\n\n<i>✎ — задано в панели, остальное из .env</i>"
+        + f"\n\n<i>{legend}</i>"
         + _pop_flash(dialog_manager)
     )
-    return {"text": text, "items": items, "is_data": section.id == "data"}
+    return {
+        "text": text,
+        "items": items,
+        "is_data": chat_id is None and section.id == "data",
+        "back_text": "⬅️ В меню" if chat_id is None else "⬅️ Настройки группы",
+    }
+
+
+async def on_section_back(callback: CallbackQuery, button: Button, manager: DialogManager):
+    if _scope(manager) is None:
+        await manager.switch_to(Panel.main)
+    else:
+        await manager.switch_to(Panel.group_settings)
 
 
 async def on_setting_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
@@ -167,7 +209,7 @@ async def on_setting_selected(callback: CallbackQuery, widget, manager: DialogMa
     settings_service = _data(manager, "settings_service")
     if spec.kind == KIND_BOOL:
         try:
-            value = await settings_service.toggle(spec.key)
+            value = await settings_service.toggle(spec.key, chat_id=_scope(manager))
         except Exception as e:
             logger.error(f"Failed to toggle {spec.key}: {e}", exc_info=True)
             await callback.answer("❌ Не удалось сохранить", show_alert=True)
@@ -189,15 +231,20 @@ def _current_key(manager: DialogManager) -> str:
 async def setting_getter(dialog_manager: DialogManager, settings_service, **_):
     key = _current_key(dialog_manager)
     spec = get_spec(key)
-    info = settings_service.describe(key)
+    chat_id = _scope(dialog_manager)
+    info = settings_service.describe(key, chat_id)
     section = SECTIONS_BY_ID[spec.section]
-    text = (
-        f"<b>{esc(section.title)} · {esc(spec.label)}</b>\n"
-        f"{esc(spec.help)}\n\n"
-        f"Сейчас: <code>{esc(info['display'])}</code>"
-    )
-    if info["overridden"]:
-        text += f"\nВ .env: <code>{esc(info['default_display'])}</code>"
+    text = f"<b>{esc(section.title)} · {esc(spec.label)}</b>\n"
+    if chat_id is not None:
+        text += f"<i>Группа «{esc(await _scope_title(dialog_manager, chat_id))}»</i>\n"
+    text += f"{esc(spec.help)}\n\nСейчас: <code>{esc(info['display'])}</code>"
+    if chat_id is None:
+        if info["overridden"]:
+            text += f"\nВ .env: <code>{esc(info['default_display'])}</code>"
+    elif info["overridden"]:
+        text += f"\nГлобально: <code>{esc(info['default_display'])}</code>"
+    else:
+        text += " (как в глобальных)"
     text += _pop_flash(dialog_manager)
 
     copy_value = ""
@@ -215,6 +262,7 @@ async def setting_getter(dialog_manager: DialogManager, settings_service, **_):
         "options": options,
         "can_input": info["text_input"],
         "can_reset": info["overridden"],
+        "reset_text": "↩️ Сбросить к .env" if chat_id is None else "↩️ Как в глобальных",
         "copy_value": copy_value,
     }
 
@@ -222,7 +270,7 @@ async def setting_getter(dialog_manager: DialogManager, settings_service, **_):
 async def on_option_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: int):
     key = _current_key(manager)
     try:
-        await _data(manager, "settings_service").set_option(key, int(item_id))
+        await _data(manager, "settings_service").set_option(key, int(item_id), chat_id=_scope(manager))
         _set_flash(manager, _ok("Сохранено"))
     except ValueError as e:
         _set_flash(manager, _err(str(e)))
@@ -238,9 +286,11 @@ async def on_input_start(callback: CallbackQuery, button: Button, manager: Dialo
 
 async def on_reset(callback: CallbackQuery, button: Button, manager: DialogManager):
     key = _current_key(manager)
+    chat_id = _scope(manager)
     try:
-        await _data(manager, "settings_service").reset(key)
-        _set_flash(manager, "↩️ Возвращено значение из .env")
+        await _data(manager, "settings_service").reset(key, chat_id=chat_id)
+        _set_flash(manager, "↩️ Возвращено значение из .env" if chat_id is None
+                   else "↩️ Группа снова использует глобальное значение")
     except Exception as e:
         logger.error(f"Failed to reset {key}: {e}", exc_info=True)
         _set_flash(manager, _err("Не удалось сбросить, подробности в логах."))
@@ -277,10 +327,13 @@ def _input_hint(spec) -> str:
 async def input_getter(dialog_manager: DialogManager, settings_service, **_):
     key = _current_key(dialog_manager)
     spec = get_spec(key)
-    text = (
-        f"✏️ <b>{esc(spec.label)}</b>\n\n"
-        f"Пришли {_input_hint(spec)}.\n"
-        f"Сейчас: <code>{esc(settings_service.display(key))}</code>"
+    chat_id = _scope(dialog_manager)
+    text = f"✏️ <b>{esc(spec.label)}</b>\n"
+    if chat_id is not None:
+        text += f"<i>Группа «{esc(await _scope_title(dialog_manager, chat_id))}»</i>\n"
+    text += (
+        f"\nПришли {_input_hint(spec)}.\n"
+        f"Сейчас: <code>{esc(settings_service.display(key, chat_id))}</code>"
     )
     error = dialog_manager.dialog_data.get("error")
     if error:
@@ -295,7 +348,7 @@ async def on_setting_input(message: Message, widget: MessageInput, manager: Dial
     await _delete_quietly(message)
     manager.show_mode = ShowMode.EDIT
     try:
-        await _data(manager, "settings_service").set(key, raw)
+        await _data(manager, "settings_service").set(key, raw, chat_id=_scope(manager))
     except ValueError as e:
         manager.dialog_data["error"] = str(e)
         return
@@ -324,16 +377,35 @@ async def on_input_cancel(callback: CallbackQuery, button: Button, manager: Dial
 # ---------------------------------------------------------------------- #
 
 async def persona_getter(dialog_manager: DialogManager, settings_service, **_):
-    persona = settings_service.get(PERSONA_KEY)
-    custom = settings_service.is_overridden(PERSONA_KEY)
-    status = "своя" if custom else "стандартная"
+    chat_id = _scope(dialog_manager)
+    persona = settings_service.get(PERSONA_KEY, chat_id)
+    custom = settings_service.is_overridden(PERSONA_KEY, chat_id)
+    if chat_id is None:
+        header = "🎭 <b>Персона</b>"
+        status = "своя" if custom else "стандартная"
+    else:
+        group_title = await _scope_title(dialog_manager, chat_id)
+        header = f"🎭 <b>Персона · {esc(group_title)}</b>"
+        status = "своя для группы" if custom else "как в глобальных"
     text = (
-        f"🎭 <b>Персона</b> ({status}, {len(persona)} симв.)\n"
+        f"{header} ({status}, {len(persona)} симв.)\n"
         f"{esc(get_spec(PERSONA_KEY).help)}\n"
         f"<blockquote expandable>{esc(persona)}</blockquote>"
         f"{_pop_flash(dialog_manager)}"
     )
-    return {"text": text, "can_reset": custom}
+    return {
+        "text": text,
+        "can_reset": custom,
+        "reset_text": "↩️ Стандартная персона" if chat_id is None else "↩️ Как в глобальных",
+        "back_text": "⬅️ В меню" if chat_id is None else "⬅️ Настройки группы",
+    }
+
+
+async def on_persona_back(callback: CallbackQuery, button: Button, manager: DialogManager):
+    if _scope(manager) is None:
+        await manager.switch_to(Panel.main)
+    else:
+        await manager.switch_to(Panel.group_settings)
 
 
 async def on_persona_edit(callback: CallbackQuery, button: Button, manager: DialogManager):
@@ -343,9 +415,11 @@ async def on_persona_edit(callback: CallbackQuery, button: Button, manager: Dial
 
 
 async def on_persona_reset(callback: CallbackQuery, button: Button, manager: DialogManager):
+    chat_id = _scope(manager)
     try:
-        await _data(manager, "settings_service").reset(PERSONA_KEY)
-        _set_flash(manager, "↩️ Возвращена стандартная персона")
+        await _data(manager, "settings_service").reset(PERSONA_KEY, chat_id=chat_id)
+        _set_flash(manager, "↩️ Возвращена стандартная персона" if chat_id is None
+                   else "↩️ Группа снова использует глобальную персону")
     except Exception as e:
         logger.error(f"Failed to reset persona: {e}", exc_info=True)
         _set_flash(manager, _err("Не удалось сбросить, подробности в логах."))
@@ -377,14 +451,15 @@ async def on_analyze_chat(callback: CallbackQuery, widget, manager: DialogManage
     await manager.switch_to(Panel.analyze_period)
 
 
-async def analyze_period_getter(dialog_manager: DialogManager, config, **_):
+async def analyze_period_getter(dialog_manager: DialogManager, config, settings_service, **_):
     chat_ref = dialog_manager.dialog_data.get("analyze_chat", "all")
     if chat_ref == "all":
         title = "все чаты"
+        default = config.analysis_period_hours
     else:
         titles = await _group_titles(dialog_manager)
         title = titles.get(int(chat_ref)) or f"Chat {chat_ref}"
-    default = config.analysis_period_hours
+        default = settings_service.get("analysis_period_hours", int(chat_ref))
     periods = [
         {"id": str(hours), "text": f"{hours} ч", "style": "primary" if hours == default else None}
         for hours in ANALYSIS_PERIODS
@@ -440,7 +515,8 @@ async def on_group_selected(callback: CallbackQuery, widget, manager: DialogMana
     await manager.switch_to(Panel.group)
 
 
-async def group_getter(dialog_manager: DialogManager, admin_service, message_service, **_):
+async def group_getter(dialog_manager: DialogManager, admin_service, message_service,
+                       settings_service, **_):
     chat_id = dialog_manager.dialog_data.get("chat_id")
     group = await admin_service.get_group(chat_id) if chat_id is not None else None
     if group is None:
@@ -452,12 +528,14 @@ async def group_getter(dialog_manager: DialogManager, admin_service, message_ser
     count = next((c["message_count"] for c in chats if c["chat_id"] == chat_id), 0)
     added = group.added_at.strftime("%d.%m.%Y") if group.added_at else "—"
     status = "✅ работает" if group.is_enabled else "⛔ выключен"
+    own = len(settings_service.overridden_keys(chat_id))
     text = (
         f"👥 <b>{esc(group.title)}</b>\n\n"
         f"ID: <code>{chat_id}</code>\n"
         f"Бот: {status}\n"
         f"Сообщений в базе: {count}\n"
-        f"Добавлена: {added}"
+        f"Добавлена: {added}\n"
+        f"Свои настройки: {own if own else 'нет, всё как в глобальных'}"
         f"{_pop_flash(dialog_manager)}"
     )
     return {
@@ -481,6 +559,79 @@ async def on_group_analyze(callback: CallbackQuery, button: Button, manager: Dia
     manager.dialog_data["analyze_chat"] = str(manager.dialog_data["chat_id"])
     manager.dialog_data["analyze_back"] = Panel.group.state
     await manager.switch_to(Panel.analyze_period)
+
+
+async def on_group_settings(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data[SCOPE_KEY] = manager.dialog_data["chat_id"]
+    await manager.switch_to(Panel.group_settings)
+
+
+async def group_settings_getter(dialog_manager: DialogManager, settings_service, **_):
+    chat_id = _scope(dialog_manager)
+    title = await _scope_title(dialog_manager, chat_id)
+    keys = settings_service.overridden_keys(chat_id)
+    lines = [
+        f"🎛 <b>Настройки группы «{esc(title)}»</b>",
+        "Действуют только в этой группе. Что не задано здесь, "
+        "берётся из глобальных настроек.",
+    ]
+    if keys:
+        lines.append("\n<b>Своё в группе</b>")
+        for key in keys:
+            spec = get_spec(key)
+            section = SECTIONS_BY_ID[spec.section]
+            lines.append(
+                f"• {esc(section.title)} · {esc(spec.label)}: "
+                f"<code>{esc(settings_service.display(key, chat_id))}</code>"
+            )
+    else:
+        lines.append("\nСвоих настроек нет, всё как в глобальных.")
+    sections = []
+    for section in group_sections():
+        own = sum(1 for key in keys if get_spec(key).section == section.id)
+        sections.append({"id": section.id, "text": section.title + (f" · {own}" if own else "")})
+    return {
+        "text": "\n".join(lines) + _pop_flash(dialog_manager),
+        "sections": sections,
+        "has_overrides": bool(keys),
+    }
+
+
+async def on_group_section_selected(callback: CallbackQuery, widget, manager: DialogManager,
+                                    item_id: str):
+    if item_id == PERSONA_KEY:
+        await manager.switch_to(Panel.persona)
+        return
+    manager.dialog_data["section"] = item_id
+    await manager.switch_to(Panel.section)
+
+
+async def on_group_settings_back(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data.pop(SCOPE_KEY, None)
+    await manager.switch_to(Panel.group)
+
+
+async def group_settings_reset_getter(dialog_manager: DialogManager, settings_service, **_):
+    chat_id = _scope(dialog_manager)
+    title = await _scope_title(dialog_manager, chat_id)
+    count = len(settings_service.overridden_keys(chat_id))
+    return {
+        "text": (
+            f"♻️ <b>Сбросить настройки «{esc(title)}»?</b>\n\n"
+            f"Своих значений: {count}. Группа снова будет работать по глобальным настройкам."
+        )
+    }
+
+
+async def on_group_settings_reset(callback: CallbackQuery, button: Button, manager: DialogManager):
+    chat_id = _scope(manager)
+    try:
+        removed = await _data(manager, "settings_service").reset_group(chat_id)
+        _set_flash(manager, _ok(f"Сброшено настроек: {removed}"))
+    except Exception as e:
+        logger.error(f"Failed to reset settings of group {chat_id}: {e}", exc_info=True)
+        _set_flash(manager, _err("Не удалось сбросить, подробности в логах."))
+    await manager.switch_to(Panel.group_settings)
 
 
 async def group_leave_getter(dialog_manager: DialogManager, admin_service, **_):
@@ -746,7 +897,7 @@ def create_panel_dialog() -> Dialog:
                 ),
             ),
             SwitchTo(Const("📈 Статистика и очистка"), id="data_stats", state=Panel.stats, when=F["is_data"]),
-            BACK_TO_MAIN,
+            Button(Format("{back_text}"), id="sec_back", on_click=on_section_back),
             state=Panel.section, getter=section_getter,
         ),
         _window(
@@ -759,7 +910,7 @@ def create_panel_dialog() -> Dialog:
             ),
             Button(Const("✏️ Ввести значение"), id="input", on_click=on_input_start, when=F["can_input"]),
             CopyText(Const("📋 Скопировать"), copy_text=Format("{copy_value}"), when=F["copy_value"]),
-            Button(Const("↩️ Сбросить к .env"), id="reset", on_click=on_reset, when=F["can_reset"]),
+            Button(Format("{reset_text}"), id="reset", on_click=on_reset, when=F["can_reset"]),
             Button(Const("⬅️ Назад"), id="set_back", on_click=on_setting_back),
             state=Panel.setting, getter=setting_getter,
         ),
@@ -770,9 +921,9 @@ def create_panel_dialog() -> Dialog:
         ),
         _window(
             Button(Const("✏️ Изменить"), id="persona_edit", on_click=on_persona_edit, style=PRIMARY),
-            Button(Const("↩️ Стандартная персона"), id="persona_reset", on_click=on_persona_reset,
+            Button(Format("{reset_text}"), id="persona_reset", on_click=on_persona_reset,
                    when=F["can_reset"]),
-            BACK_TO_MAIN,
+            Button(Format("{back_text}"), id="persona_back", on_click=on_persona_back),
             state=Panel.persona, getter=persona_getter,
         ),
         _window(
@@ -815,6 +966,8 @@ def create_panel_dialog() -> Dialog:
                 ),
             ),
             Button(Const("📊 Анализ группы"), id="grp_an", on_click=on_group_analyze, when=F["found"]),
+            Button(Const("🎛 Настройки группы"), id="grp_settings", on_click=on_group_settings,
+                   when=F["found"], style=PRIMARY),
             SwitchTo(Const("🚪 Покинуть группу"), id="grp_leave", state=Panel.group_leave,
                      when=F["found"], style=DANGER),
             SwitchTo(Const("⬅️ Группы"), id="to_groups_back", state=Panel.groups),
@@ -824,6 +977,25 @@ def create_panel_dialog() -> Dialog:
             Button(Const("🚪 Да, выйти"), id="grp_leave_yes", on_click=on_group_leave, style=DANGER),
             SwitchTo(Const("Отмена"), id="grp_leave_no", state=Panel.group),
             state=Panel.group_leave, getter=group_leave_getter,
+        ),
+        _window(
+            Group(
+                Select(
+                    Format("{item[text]}"), id="gsec", item_id_getter=lambda x: x["id"],
+                    items="sections", on_click=on_group_section_selected,
+                ),
+                width=2,
+            ),
+            SwitchTo(Const("♻️ Сбросить все"), id="gset_reset", state=Panel.group_settings_reset,
+                     when=F["has_overrides"], style=DANGER),
+            Button(Const("⬅️ К группе"), id="gset_back", on_click=on_group_settings_back),
+            state=Panel.group_settings, getter=group_settings_getter,
+        ),
+        _window(
+            Button(Const("♻️ Да, сбросить"), id="gset_reset_yes", on_click=on_group_settings_reset,
+                   style=DANGER),
+            SwitchTo(Const("Отмена"), id="gset_reset_no", state=Panel.group_settings),
+            state=Panel.group_settings_reset, getter=group_settings_reset_getter,
         ),
         _window(
             MessageInput(on_people_search, content_types=[ContentType.TEXT]),
@@ -877,6 +1049,7 @@ def create_panel_dialog() -> Dialog:
             SwitchTo(Const("Отмена"), id="clear_db_no", state=Panel.stats),
             state=Panel.clear_db, getter=_clear_db_getter,
         ),
+        on_start=on_dialog_start,
     )
 
 

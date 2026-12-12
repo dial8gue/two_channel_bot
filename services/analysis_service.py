@@ -5,7 +5,7 @@ import logging
 import hashlib
 import json
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from database.models import MessageModel
 from database.repository import MessageRepository, UserAliasRepository, UserGenderRepository
@@ -62,6 +62,30 @@ class AnalysisService:
         self.inline_debounce_seconds = inline_debounce_seconds
         self.user_gender_repository = user_gender_repository
         self.user_alias_repository = user_alias_repository
+        # Per-group settings: callable chat_id -> {setting key: value}.
+        # Set in bot/main.py to SettingsService.group_overrides.
+        self.group_overrides_provider: Optional[Callable[[int], Dict[str, Any]]] = None
+
+    def group_overrides(self, chat_id: Optional[int]) -> Dict[str, Any]:
+        """
+        Settings overridden for the group (empty for "all chats" and private chats).
+
+        Never raises: a failure here must not break analysis or answers.
+        """
+        provider = self.group_overrides_provider
+        if provider is None or not chat_id:
+            return {}
+        try:
+            values = provider(chat_id)
+        except Exception as e:
+            logger.warning(f"Failed to read group settings for {chat_id}: {e}")
+            return {}
+        return dict(values) if isinstance(values, dict) else {}
+
+    def default_period_hours(self, chat_id: Optional[int] = None) -> int:
+        """Default /analyze period of the group (or the global one)."""
+        value = self.group_overrides(chat_id).get("analysis_period_hours")
+        return value if isinstance(value, int) else self.analysis_period_hours
     
     async def _collect_genders(
         self,
@@ -242,7 +266,8 @@ class AnalysisService:
             # Generate cache key and check cache (unless bypassing)
             genders = await self._collect_genders(messages)
             aliases = await self._collect_aliases(messages)
-            cache_key = self._generate_cache_key(messages, genders, aliases)
+            overrides = self.group_overrides(chat_id)
+            cache_key = self._generate_cache_key(messages, genders, aliases, overrides)
             
             if not bypass_cache:
                 cached_result = await self.cache_manager.get(cache_key)
@@ -293,6 +318,7 @@ class AnalysisService:
                     ("genders", genders),
                     ("aliases", aliases),
                     ("reply_authors", reply_authors),
+                    ("overrides", overrides),
                 ) if v
             }
             analysis_result = await self.openai_client.analyze_messages(messages, **analyze_kwargs)
@@ -423,11 +449,15 @@ class AnalysisService:
                 }
             )
             
+            overrides = self.group_overrides(chat_id)
+
             # Check debounce (if not admin)
             if not bypass_debounce:
                 can_execute, remaining = await self.debounce_manager.can_execute(
                     operation=operation_key,
-                    interval_seconds=self.inline_debounce_seconds
+                    interval_seconds=overrides.get(
+                        "inline_debounce_seconds", self.inline_debounce_seconds
+                    )
                 )
                 
                 if not can_execute:
@@ -454,7 +484,10 @@ class AnalysisService:
                 )
             
             # Get message context: N messages around the quote (or the last N)
-            context_count = self.openai_client.get_inline_context_messages()
+            context_count = (
+                overrides.get("inline_context_messages")
+                or self.openai_client.get_inline_context_messages()
+            )
             messages = await self.message_repository.get_context_messages(
                 chat_id=chat_id,
                 around=reply_timestamp,
@@ -471,6 +504,7 @@ class AnalysisService:
                     ("genders", genders),
                     ("aliases", aliases),
                     ("reply_authors", reply_authors),
+                    ("overrides", overrides),
                 ) if v
             }
             answer = await self.openai_client.answer_question(
@@ -513,11 +547,15 @@ class AnalysisService:
 
 
     
+    # Group settings that change the analysis result: part of the cache key
+    ANALYSIS_SETTING_KEYS = ("openai_model", "max_tokens", "temperature", "reasoning_effort", "persona")
+
     def _generate_cache_key(
         self,
         messages: List[MessageModel],
         genders: Optional[Dict[str, str]] = None,
-        aliases: Optional[Dict[str, List[str]]] = None
+        aliases: Optional[Dict[str, List[str]]] = None,
+        overrides: Optional[Dict[str, Any]] = None
     ) -> str:
         """
         Generate a cache key based on message content hash.
@@ -528,6 +566,7 @@ class AnalysisService:
         - Reaction counts
         - Known genders of participants (so changing a gender invalidates the cache)
         - Known aliases of participants (same reason)
+        - Group overrides of the model, limits and persona (same reason)
         
         This ensures that identical message sets return the same cache key,
         while any changes (new messages, updated reactions) generate a new key.
@@ -559,6 +598,15 @@ class AnalysisService:
                 combined += "|genders:" + json.dumps(genders, sort_keys=True, ensure_ascii=False)
             if aliases:
                 combined += "|aliases:" + json.dumps(aliases, sort_keys=True, ensure_ascii=False)
+            # Group overrides of the model/persona: changing them invalidates the cache
+            settings = {
+                key: (overrides or {})[key] for key in self.ANALYSIS_SETTING_KEYS
+                if key in (overrides or {})
+            }
+            if settings:
+                combined += "|settings:" + json.dumps(
+                    settings, sort_keys=True, ensure_ascii=False, default=str
+                )
             cache_key = hashlib.sha256(combined.encode('utf-8')).hexdigest()
             
             logger.debug(

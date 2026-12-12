@@ -116,36 +116,49 @@ function replaceSetting(info) {
 
 // ------------------------------------------------------------------ settings
 
-async function saveSetting(key, value) {
-  const info = await api("settings/" + encodeURIComponent(key), { value });
-  replaceSetting(info);
+/** API path of a setting: global, or of one group when chatId is set. */
+function settingPath(key, chatId) {
+  const base = chatId === undefined || chatId === null ? "settings/" : `groups/${chatId}/settings/`;
+  return base + encodeURIComponent(key);
+}
+
+async function saveSetting(key, value, chatId) {
+  const info = await api(settingPath(key, chatId), { value });
+  if (info.scope === "global") replaceSetting(info);
   haptic("success");
   toast("Сохранено");
   return info;
 }
 
-async function resetSetting(key) {
-  const info = await api("settings/" + encodeURIComponent(key) + "/reset", {});
-  replaceSetting(info);
+async function resetSetting(key, chatId) {
+  const info = await api(settingPath(key, chatId) + "/reset", {});
+  if (info.scope === "global") replaceSetting(info);
   haptic("success");
-  toast("Возвращено значение из .env");
+  toast(info.scope === "group" ? "Группа снова использует глобальное значение" : "Возвращено значение из .env");
   return info;
 }
 
-function settingRow(info) {
+/** One setting row. chatId set = the setting of that group (falls back to the global value). */
+function settingRow(info, chatId) {
+  const isGroup = info.scope === "group";
   const row = h("div", { class: "row" });
-  const rerender = (newInfo) => row.replaceWith(settingRow(newInfo));
+  const rerender = (newInfo) => row.replaceWith(settingRow(newInfo, chatId));
   const run = (button, action) => busy(button, action).then(rerender).catch(showError);
 
   const title = h("div", {},
     h("span", { class: "label" }, info.label),
-    info.overridden ? h("span", { class: "badge" }, "изменено") : null,
+    info.overridden ? h("span", { class: "badge" }, isGroup ? "своё" : "изменено") : null,
   );
+
+  if (info.kind === "text") {
+    row.append(h("div", { class: "row-head" }, title), personaEditor(info, chatId, rerender));
+    return row;
+  }
 
   if (info.kind === "bool") {
     const input = h("input", { type: "checkbox", checked: Boolean(info.value) });
     input.addEventListener("change", () => {
-      run(null, () => saveSetting(info.key, input.checked)).then(() => loadState());
+      run(null, () => saveSetting(info.key, input.checked, chatId)).then(() => { if (!isGroup) loadState(); });
     });
     row.append(h("div", { class: "row-head" }, title, h("label", { class: "switch" }, input, h("span"))));
   } else {
@@ -157,7 +170,7 @@ function settingRow(info) {
     row.append(h("div", { class: "chips" }, info.options.map((option) => h("button", {
       class: "chip" + (option.current ? " current" : ""),
       disabled: option.current,
-      onclick: (event) => run(event.currentTarget, () => saveSetting(info.key, option.value)),
+      onclick: (event) => run(event.currentTarget, () => saveSetting(info.key, option.value, chatId)),
     }, option.text))));
   }
 
@@ -178,7 +191,7 @@ function settingRow(info) {
         showError(new Error("Введи значение"));
         return;
       }
-      run(save, () => saveSetting(info.key, input.value));
+      run(save, () => saveSetting(info.key, input.value, chatId));
     });
     input.addEventListener("keydown", (event) => { if (event.key === "Enter") save.click(); });
     row.append(h("div", { class: "input-row" }, input, save));
@@ -187,8 +200,10 @@ function settingRow(info) {
   if (info.overridden) {
     row.append(h("button", {
       class: "link",
-      onclick: (event) => run(event.currentTarget, () => resetSetting(info.key)),
-    }, `↩️ Сбросить к .env (${info.default_display})`));
+      onclick: (event) => run(event.currentTarget, () => resetSetting(info.key, chatId)),
+    }, isGroup ? `↩️ Как в глобальных (${info.default_display})` : `↩️ Сбросить к .env (${info.default_display})`));
+  } else if (isGroup) {
+    row.append(h("div", { class: "help" }, "Как в глобальных настройках."));
   }
   return row;
 }
@@ -213,8 +228,9 @@ function personaInfo() {
   return null;
 }
 
-function renderPersona() {
-  const info = personaInfo();
+/** Textarea with counter, save and reset buttons. onUpdate gets the new setting info. */
+function personaEditor(info, chatId, onUpdate) {
+  const isGroup = info.scope === "group";
   const textarea = h("textarea", { value: info.value || "" });
   const counter = h("div", { class: "counter" });
   const updateCounter = () => {
@@ -225,21 +241,30 @@ function renderPersona() {
   textarea.addEventListener("input", updateCounter);
   updateCounter();
 
-  const save = h("button", { class: "btn wide" }, "Сохранить персону");
-  save.addEventListener("click", () => busy(save, () => saveSetting(PERSONA_KEY, textarea.value))
-    .then(renderPersona).catch(showError));
+  const save = h("button", { class: "btn wide" }, isGroup ? "Сохранить персону группы" : "Сохранить персону");
+  save.addEventListener("click", () => busy(save, () => saveSetting(info.key, textarea.value, chatId))
+    .then(onUpdate).catch(showError));
   const reset = info.overridden ? h("button", {
     class: "btn secondary wide",
     onclick: async (event) => {
-      if (!(await confirmAction("Вернуть стандартную персону?"))) return;
-      busy(event.currentTarget, () => resetSetting(PERSONA_KEY)).then(renderPersona).catch(showError);
+      const question = isGroup ? "Вернуть группе глобальную персону?" : "Вернуть стандартную персону?";
+      if (!(await confirmAction(question))) return;
+      busy(event.currentTarget, () => resetSetting(info.key, chatId)).then(onUpdate).catch(showError);
     },
-  }, "↩️ Стандартная персона") : null;
+  }, isGroup ? "↩️ Как в глобальных" : "↩️ Стандартная персона") : null;
 
+  return h("div", {},
+    isGroup && !info.overridden ? h("div", { class: "help" }, "Сейчас как в глобальных настройках.") : null,
+    textarea, counter, save, reset,
+  );
+}
+
+function renderPersona() {
+  const info = personaInfo();
   view.replaceChildren(h("section", { class: "card" },
     h("h2", {}, "🎭 Персона ", info.overridden ? h("span", { class: "badge" }, "своя") : h("span", { class: "muted" }, "(стандартная)")),
     h("div", { class: "desc" }, info.help),
-    textarea, counter, save, reset,
+    personaEditor(info, null, () => renderPersona()),
   ));
 }
 
@@ -263,6 +288,10 @@ async function renderGroups() {
           .catch((error) => { input.checked = !input.checked; showError(error); })
           .finally(() => { input.disabled = false; });
       });
+      const settings = h("button", {
+        class: "link",
+        onclick: () => openGroupSettings(group.chat_id).catch(showError),
+      }, "🎛 Настройки группы" + (group.overridden ? ` · своих: ${group.overridden}` : ""));
       const leave = h("button", { class: "link danger-link" }, "🚪 Покинуть группу");
       leave.addEventListener("click", async () => {
         const question = `Выйти из «${group.title}»? Бот напишет прощание и удалит сообщения группы из базы.`;
@@ -276,10 +305,48 @@ async function renderGroups() {
           h("div", {}, h("div", { class: "label" }, group.title), h("div", { class: "value" }, `${group.messages} сообщ. · ${group.chat_id}`)),
           h("label", { class: "switch" }, input, h("span")),
         ),
+        settings,
         leave,
       );
     }),
   ));
+}
+
+function backToGroups() {
+  setBackButton(null);
+  renderGroups().catch(showError);
+}
+
+/** Settings of one group: values on top of the global ones. */
+async function openGroupSettings(chatId) {
+  const data = await api(`groups/${chatId}/settings`);
+  setBackButton(backToGroups);
+
+  const resetAll = data.overridden ? h("button", {
+    class: "btn danger wide",
+    onclick: async (event) => {
+      if (!(await confirmAction(`Сбросить все настройки «${data.title}»? Группа снова будет работать по глобальным.`))) return;
+      busy(event.currentTarget, () => api(`groups/${chatId}/settings_reset`, { confirm: true }))
+        .then(() => { haptic("success"); toast("Настройки группы сброшены"); return openGroupSettings(chatId); })
+        .catch(showError);
+    },
+  }, "♻️ Сбросить все настройки группы") : null;
+
+  view.replaceChildren(
+    h("button", { class: "link back-link", onclick: backToGroups }, "← Все группы"),
+    h("section", { class: "card" },
+      h("h2", {}, "🎛 " + data.title),
+      h("div", { class: "desc" },
+        "Действуют только в этой группе. Что не задано здесь, берётся из глобальных настроек. " +
+        (data.overridden ? `Своих значений: ${data.overridden}.` : "Своих значений пока нет.")),
+      resetAll,
+    ),
+    ...data.sections.map((section) => h("section", { class: "card" },
+      h("h2", {}, section.title),
+      section.description ? h("div", { class: "desc" }, section.description) : null,
+      section.settings.map((info) => settingRow(info, chatId)),
+    )),
+  );
 }
 
 // ------------------------------------------------------------------ analysis
@@ -339,8 +406,23 @@ function personMeta(person) {
   return parts.join(" · ");
 }
 
+let backHandler = null;
+
+/** Show the Telegram back button with one handler (null hides it). */
+function setBackButton(handler) {
+  if (!tg || !tg.BackButton) return;
+  if (backHandler) tg.BackButton.offClick(backHandler);
+  backHandler = handler;
+  if (handler) {
+    tg.BackButton.onClick(handler);
+    tg.BackButton.show();
+  } else {
+    tg.BackButton.hide();
+  }
+}
+
 function hideBackButton() {
-  if (tg && tg.BackButton) { tg.BackButton.offClick(backToPeople); tg.BackButton.hide(); }
+  setBackButton(null);
 }
 
 function backToPeople() {
@@ -409,12 +491,8 @@ async function resolveAndOpen(ref) {
 }
 
 function openPerson(person) {
-  if (tg && tg.BackButton) {
-    // openPerson re-renders after every change: avoid stacking handlers
-    tg.BackButton.offClick(backToPeople);
-    tg.BackButton.onClick(backToPeople);
-    tg.BackButton.show();
-  }
+  // openPerson re-renders after every change: setBackButton never stacks handlers
+  setBackButton(backToPeople);
   const base = `people/${person.user_id}/`;
   const update = (promise, message) => promise
     .then((updated) => { haptic("success"); if (message) toast(message); openPerson(updated); })
@@ -554,7 +632,15 @@ async function init() {
   tg.expand();
   try {
     await loadState();
-    await showTab("settings");
+    // t.me/<bot>?startapp=g<chat_id> from the group panel opens that group's settings
+    const start = (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";
+    const groupLink = /^g(-?\d+)$/.exec(start);
+    if (groupLink) {
+      await showTab("groups");
+      await openGroupSettings(Number(groupLink[1])).catch(showError);
+    } else {
+      await showTab("settings");
+    }
   } catch (error) {
     summaryEl.textContent = "";
     view.replaceChildren(h("section", { class: "card" }, h("p", {}, "❌ " + error.message)));

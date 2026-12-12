@@ -22,7 +22,8 @@ from database.repository import (
     DebounceRepository,
     GroupRepository,
     UserGenderRepository,
-    UserAliasRepository
+    UserAliasRepository,
+    GroupSettingsRepository
 )
 from services.message_service import MessageService
 from services.analysis_service import AnalysisService
@@ -113,6 +114,7 @@ async def main() -> None:
         group_repository = GroupRepository(db_connection)
         user_gender_repository = UserGenderRepository(db_connection)
         user_alias_repository = UserAliasRepository(db_connection)
+        group_settings_repository = GroupSettingsRepository(db_connection)
         
         logger.info("Creating utility instances...")
         cache_manager = CacheManager(cache_repository)
@@ -184,8 +186,11 @@ async def main() -> None:
                 message_service=message_service,
                 config=config,
             ),
+            group_repository=group_settings_repository,
         )
         await settings_service.load_all()
+        # Requests from a group use its own overrides on top of the global values
+        analysis_service.group_overrides_provider = settings_service.group_overrides
         
         logger.info("Initializing bot and dispatcher...")
         bot = Bot(

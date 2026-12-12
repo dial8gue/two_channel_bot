@@ -124,6 +124,17 @@ class DatabaseConnection:
                 )
             """)
 
+            # Per-group overrides of runtime settings (missing key = global value)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS group_settings (
+                    chat_id INTEGER NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    updated_at DATETIME NOT NULL,
+                    PRIMARY KEY (chat_id, key)
+                )
+            """)
+
             await conn.commit()
             logger.info(f"Database initialized successfully at {self.db_path}")
             

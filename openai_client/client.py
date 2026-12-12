@@ -5,7 +5,8 @@ import base64
 import logging
 import re
 from datetime import datetime
-from typing import Dict, List, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Mapping, Optional
 from openai import AsyncOpenAI, RateLimitError, APIConnectionError
 from openai import APIError as OpenAIAPIError
 from database.models import MessageModel
@@ -434,6 +435,55 @@ class OpenAIClient:
         """Return the configured OpenRouter providers (empty list = not restricted)."""
         return list(self.providers)
 
+    # ------------------------------------------------------------------ #
+    # Per-group overrides                                                #
+    # ------------------------------------------------------------------ #
+
+    # Setting key (services/settings_service.py) -> client attribute it overrides
+    GROUP_OVERRIDE_ATTRS = {
+        "openai_model": "model",
+        "classifier_model": "classifier_model",
+        "vision_model": "vision_model",
+        "vision_enabled": "vision_enabled",
+        "vision_max_tokens": "vision_max_tokens",
+        "max_tokens": "max_tokens",
+        "temperature": "temperature",
+        "reasoning_effort": "reasoning_effort",
+        "inline_max_tokens": "inline_max_tokens",
+        "inline_temperature": "inline_temperature",
+        "inline_reasoning_effort": "inline_reasoning_effort",
+        "inline_context_messages": "inline_context_messages",
+        "web_search_enabled": "web_search_enabled",
+        "web_search_engine": "web_search_engine",
+        "web_search_max_results": "web_search_max_results",
+        "web_search_max_total_results": "web_search_max_total_results",
+        "web_search_context_size": "web_search_context_size",
+        "persona": "persona",
+    }
+
+    def effective(self, overrides: Optional[Mapping[str, Any]] = None) -> SimpleNamespace:
+        """
+        Settings for one request: the client's values with a group's overrides on top.
+
+        Args:
+            overrides: {setting key: value} of a group (see GROUP_OVERRIDE_ATTRS);
+                unknown keys are ignored.
+
+        Returns:
+            Namespace with the client attribute names (model, persona, ...).
+        """
+        values = {attr: getattr(self, attr, None) for attr in self.GROUP_OVERRIDE_ATTRS.values()}
+        for key, value in (overrides or {}).items():
+            attr = self.GROUP_OVERRIDE_ATTRS.get(key)
+            if attr is None:
+                continue
+            if attr in ("reasoning_effort", "inline_reasoning_effort"):
+                value = self._normalize_reasoning_effort(value)
+            elif attr == "persona":
+                value = self._normalize_persona(value)
+            values[attr] = value
+        return SimpleNamespace(**values)
+
     def _provider_body(self) -> dict:
         """Return OpenRouter ``provider`` routing object, or {} when no providers are set."""
         providers = getattr(self, "providers", None)
@@ -554,23 +604,27 @@ class OpenAIClient:
         """Return current search context size."""
         return self.web_search_context_size
 
-    def _build_web_search_tool(self) -> Optional[dict]:
+    def _build_web_search_tool(self, settings=None) -> Optional[dict]:
         """
         Build the OpenRouter web search server tool spec if enabled.
         
+        Args:
+            settings: Result of ``effective()`` for a group; None = client values
+
         Returns:
             The tool dict ready to be put into ``tools=[...]``, or None if
             web search is disabled.
         """
-        if not self.web_search_enabled:
+        s = settings if settings is not None else self
+        if not s.web_search_enabled:
             return None
         return {
             "type": "openrouter:web_search",
             "parameters": {
-                "engine": self.web_search_engine,
-                "max_results": self.web_search_max_results,
-                "max_total_results": self.web_search_max_total_results,
-                "search_context_size": self.web_search_context_size,
+                "engine": s.web_search_engine,
+                "max_results": s.web_search_max_results,
+                "max_total_results": s.web_search_max_total_results,
+                "search_context_size": s.web_search_context_size,
             },
         }
 
@@ -836,7 +890,8 @@ class OpenAIClient:
         messages: List[MessageModel],
         genders: Optional[Dict[str, str]] = None,
         aliases: Optional[Dict[str, List[str]]] = None,
-        reply_authors: Optional[Dict[int, tuple]] = None
+        reply_authors: Optional[Dict[int, tuple]] = None,
+        overrides: Optional[Mapping[str, Any]] = None
     ) -> str:
         """
         Analyze messages using OpenAI API.
@@ -847,6 +902,7 @@ class OpenAIClient:
             aliases: Optional mapping "display name -> names used in the chat"
             reply_authors: Optional {message_id: (user_id, username)} of reply
                 targets that are not in ``messages``
+            overrides: Optional settings of the analysed group (see ``effective``)
 
         Returns:
             Analysis result as formatted text
@@ -861,6 +917,7 @@ class OpenAIClient:
             return "Нет сообщений для анализа."
         
         try:
+            s = self.effective(overrides)
             messages_text = self._format_messages_for_prompt(messages, reply_authors)
             prompt = build_analysis_user_prompt(
                 messages_text,
@@ -877,15 +934,15 @@ class OpenAIClient:
             )
             
             response, analysis = await self._create_main_completion("analyze_messages", dict(
-                model=self.model,
+                model=s.model,
                 messages=[
-                    {"role": "system", "content": build_analysis_system_prompt(self.persona)},
+                    {"role": "system", "content": build_analysis_system_prompt(s.persona)},
                     {"role": "user", "content": prompt}
                 ],
-                max_tokens=self.max_tokens,
-                temperature=self.temperature,
-                **self._extra_body_kwargs(self.reasoning_effort)
-            ), self.reasoning_effort)
+                max_tokens=s.max_tokens,
+                temperature=s.temperature,
+                **self._extra_body_kwargs(s.reasoning_effort)
+            ), s.reasoning_effort)
             
             # Post-process: escape underscores in @username mentions
             if analysis:
@@ -995,13 +1052,16 @@ class OpenAIClient:
         
         return "\n".join(message_lines)
     
-    async def _needs_chat_context(self, question: str, has_reply: bool) -> bool:
+    async def _needs_chat_context(
+        self, question: str, has_reply: bool, model: Optional[str] = None
+    ) -> bool:
         """
         Determine if chat context is needed to answer the question.
         
         Args:
             question: User's question
             has_reply: Whether there is a quoted message
+            model: Classifier model of the group; None = client's classifier_model
             
         Returns:
             True if question is chat-related, False if general question
@@ -1011,7 +1071,7 @@ class OpenAIClient:
         
         try:
             response = await self.client.chat.completions.create(
-                model=self.classifier_model,
+                model=model or self.classifier_model,
                 messages=[
                     {"role": "system", "content": QUESTION_CLASSIFIER_SYSTEM_PROMPT},
                     {"role": "user", "content": question}
@@ -1048,7 +1108,8 @@ class OpenAIClient:
         image_description: Optional[str] = None,
         genders: Optional[Dict[str, str]] = None,
         aliases: Optional[Dict[str, List[str]]] = None,
-        reply_authors: Optional[Dict[int, tuple]] = None
+        reply_authors: Optional[Dict[int, tuple]] = None,
+        overrides: Optional[Mapping[str, Any]] = None
     ) -> str:
         """
         Answer user's question based on chat context.
@@ -1064,6 +1125,7 @@ class OpenAIClient:
             aliases: Optional mapping "display name -> names used in the chat"
             reply_authors: Optional {message_id: (user_id, username)} of reply
                 targets that are not in ``messages``
+            overrides: Optional settings of the group (see ``effective``)
 
         Returns:
             Answer to the question (max 5 sentences)
@@ -1072,7 +1134,10 @@ class OpenAIClient:
             APIError: On OpenAI API error
         """
         try:
-            needs_context = await self._needs_chat_context(question, reply_context is not None)
+            s = self.effective(overrides)
+            needs_context = await self._needs_chat_context(
+                question, reply_context is not None, model=s.classifier_model
+            )
             
             if not needs_context and not image_description:
                 logger.info(
@@ -1083,10 +1148,13 @@ class OpenAIClient:
                     {asking_user: genders[asking_user]}
                     if genders and asking_user in genders else None
                 )
-                return await self.answer_question_simple(question, genders=asker_genders)
+                return await self.answer_question_simple(
+                    question, genders=asker_genders, overrides=overrides
+                )
             
             messages_text = self._get_context_messages_text(
-                messages, reply_timestamp, reply_authors
+                messages, reply_timestamp, reply_authors,
+                context_count=s.inline_context_messages
             )
             prompt = build_question_user_prompt(
                 question, messages_text, reply_context, asking_user, image_description,
@@ -1106,15 +1174,15 @@ class OpenAIClient:
             )
             
             response, answer = await self._create_main_completion("answer_question", dict(
-                model=self.model,
+                model=s.model,
                 messages=[
-                    {"role": "system", "content": build_question_with_context_system_prompt(self.persona)},
+                    {"role": "system", "content": build_question_with_context_system_prompt(s.persona)},
                     {"role": "user", "content": prompt}
                 ],
-                max_tokens=self.inline_max_tokens,
-                temperature=self.inline_temperature,
-                **self._extra_body_kwargs(self.inline_reasoning_effort)
-            ), self.inline_reasoning_effort)
+                max_tokens=s.inline_max_tokens,
+                temperature=s.inline_temperature,
+                **self._extra_body_kwargs(s.inline_reasoning_effort)
+            ), s.inline_reasoning_effort)
             
             # Post-process: escape underscores in @username mentions
             if answer:
@@ -1152,7 +1220,8 @@ class OpenAIClient:
         self,
         messages: List[MessageModel],
         reply_timestamp: Optional[datetime] = None,
-        reply_authors: Optional[Dict[int, tuple]] = None
+        reply_authors: Optional[Dict[int, tuple]] = None,
+        context_count: Optional[int] = None
     ) -> str:
         """
         Get formatted context messages around reply or recent messages.
@@ -1160,10 +1229,13 @@ class OpenAIClient:
         Args:
             messages: All available messages
             reply_timestamp: Optional timestamp to center context around
+            context_count: N messages before/after the quote (or the last N);
+                None = client's inline_context_messages
             
         Returns:
             Formatted messages text
         """
+        n = context_count or self.inline_context_messages
         sorted_messages = sorted(messages, key=lambda m: m.timestamp)
         
         if reply_timestamp and sorted_messages:
@@ -1181,7 +1253,6 @@ class OpenAIClient:
                 else:
                     break
             
-            n = self.inline_context_messages
             start_idx = max(0, target_idx - n)
             end_idx = min(len(sorted_messages), target_idx + n + 1)
             recent_messages = sorted_messages[start_idx:end_idx]
@@ -1196,7 +1267,7 @@ class OpenAIClient:
                 }
             )
         else:
-            recent_messages = sorted_messages[-self.inline_context_messages:]
+            recent_messages = sorted_messages[-n:]
         
         by_id = {(m.chat_id, m.message_id): m for m in sorted_messages}
         message_lines = []
@@ -1212,13 +1283,16 @@ class OpenAIClient:
     async def answer_question_simple(
         self,
         question: str,
-        genders: Optional[Dict[str, str]] = None
+        genders: Optional[Dict[str, str]] = None,
+        overrides: Optional[Mapping[str, Any]] = None
     ) -> str:
         """
-        Answer question without chat context (for private messages).
+        Answer question without chat context (private messages, general questions).
         
         Args:
             question: User's question
+            genders: Optional mapping "display name -> 'f' | 'm'"
+            overrides: Optional settings of the group (see ``effective``)
             
         Returns:
             Answer to the question (max 5 sentences)
@@ -1227,11 +1301,12 @@ class OpenAIClient:
             APIError: On OpenAI API error
         """
         try:
+            s = self.effective(overrides)
             logger.info(
                 "Sending simple question to OpenAI",
                 extra={
                     "question_length": len(question),
-                    "web_search_enabled": self.web_search_enabled,
+                    "web_search_enabled": s.web_search_enabled,
                 },
             )
             
@@ -1240,11 +1315,11 @@ class OpenAIClient:
             # schema here is OpenRouter-specific (``type`` is a literal
             # "openrouter:web_search"), and the SDK would reject it in its
             # strict ``tools`` typing otherwise.
-            system_content = build_simple_question_system_prompt(self.persona)
+            system_content = build_simple_question_system_prompt(s.persona)
             genders_block = build_genders_block(genders)
             if genders_block:
                 system_content += "\n\n" + genders_block
-            if self.web_search_enabled:
+            if s.web_search_enabled:
                 # When web search is on, both the date anchor and the
                 # "use the tool" rule become relevant. We append them as
                 # a single block so the system prompt stays compact when
@@ -1253,22 +1328,22 @@ class OpenAIClient:
                 system_content += self._current_date_hint()
             
             request_kwargs = {
-                "model": self.model,
+                "model": s.model,
                 "messages": [
                     {"role": "system", "content": system_content},
                     {"role": "user", "content": question}
                 ],
-                "max_tokens": self.inline_max_tokens,
-                "temperature": self.inline_temperature,
+                "max_tokens": s.inline_max_tokens,
+                "temperature": s.inline_temperature,
             }
             request_kwargs.update(
                 self._extra_body_kwargs(
-                    self.inline_reasoning_effort, self._build_web_search_tool()
+                    s.inline_reasoning_effort, self._build_web_search_tool(s)
                 )
             )
             
             response, answer = await self._create_main_completion(
-                "answer_question_simple", request_kwargs, self.inline_reasoning_effort
+                "answer_question_simple", request_kwargs, s.inline_reasoning_effort
             )
             
             logger.info(
@@ -1282,7 +1357,7 @@ class OpenAIClient:
             )
             
             # Append "Источники" block if web search produced citations.
-            if self.web_search_enabled and answer:
+            if s.web_search_enabled and answer:
                 self._log_web_search_usage("answer_question_simple", response)
                 sources_block = self._format_sources_block(
                     self._extract_annotations(response)
@@ -1313,6 +1388,7 @@ class OpenAIClient:
         image_data: bytes,
         system_prompt: Optional[str] = None,
         mime_type: str = "image/jpeg",
+        overrides: Optional[Mapping[str, Any]] = None,
     ) -> str:
         """
         Describe image content using vision model.
@@ -1321,6 +1397,7 @@ class OpenAIClient:
             image_data: Raw image bytes
             system_prompt: Override for the default image description prompt
             mime_type: MIME type of image_data (e.g. image/webp for stickers)
+            overrides: Optional settings of the group (see ``effective``)
             
         Returns:
             Text description of the image
@@ -1328,7 +1405,8 @@ class OpenAIClient:
         Raises:
             OpenAIClientError: If API call fails or vision is disabled
         """
-        if not self.vision_enabled:
+        s = self.effective(overrides)
+        if not s.vision_enabled:
             raise OpenAIClientError("Распознавание изображений отключено.")
         
         try:
@@ -1337,13 +1415,13 @@ class OpenAIClient:
             logger.info(
                 "Sending image to vision model",
                 extra={
-                    "vision_model": self.vision_model,
+                    "vision_model": s.vision_model,
                     "image_size_bytes": len(image_data)
                 }
             )
             
             response = await self.client.chat.completions.create(
-                model=self.vision_model,
+                model=s.vision_model,
                 messages=[
                     {"role": "system", "content": system_prompt or IMAGE_DESCRIPTION_SYSTEM_PROMPT},
                     {
@@ -1358,7 +1436,7 @@ class OpenAIClient:
                         ]
                     }
                 ],
-                max_tokens=self.vision_max_tokens,
+                max_tokens=s.vision_max_tokens,
                 temperature=0.3
             )
             

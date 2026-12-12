@@ -1,11 +1,13 @@
 """Router for group -> supergroup migration service messages."""
 
 import logging
+from typing import Optional
 
 from aiogram import F, Router
 from aiogram.types import Message
 
 from services.admin_service import AdminService
+from services.settings_service import SettingsService
 
 
 logger = logging.getLogger(__name__)
@@ -16,7 +18,11 @@ router = Router(name="migration_router")
 
 
 @router.message(F.migrate_to_chat_id | F.migrate_from_chat_id)
-async def on_group_migrated(message: Message, admin_service: AdminService):
+async def on_group_migrated(
+    message: Message,
+    admin_service: AdminService,
+    settings_service: Optional[SettingsService] = None,
+):
     """
     Handle Telegram's group -> supergroup migration.
 
@@ -27,6 +33,7 @@ async def on_group_migrated(message: Message, admin_service: AdminService):
     Args:
         message: Service message about the migration
         admin_service: Service for admin operations
+        settings_service: Runtime settings (the group's own settings move too)
     """
     if message.migrate_to_chat_id:
         old_chat_id = message.chat.id
@@ -43,3 +50,9 @@ async def on_group_migrated(message: Message, admin_service: AdminService):
         await admin_service.migrate_group(old_chat_id, new_chat_id, title)
     except Exception as e:
         logger.error(f"Error handling group migration: {e}", exc_info=True)
+
+    if settings_service is not None:
+        try:
+            await settings_service.move_group(old_chat_id, new_chat_id)
+        except Exception as e:
+            logger.error(f"Error moving group settings on migration: {e}", exc_info=True)

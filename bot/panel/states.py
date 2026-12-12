@@ -18,6 +18,8 @@ class Panel(StatesGroup):
     person_alias_input = State()
     stats = State()
     clear_db = State()
+    group_settings = State()
+    group_settings_reset = State()
 
 
 # Windows that wait for a text message from the admin

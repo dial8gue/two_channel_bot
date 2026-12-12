@@ -1425,3 +1425,93 @@ class UserAliasRepository:
             if row and row['username']:
                 return row['user_id'], row['username']
         return None
+
+
+class GroupSettingsRepository:
+    """
+    Per-group overrides of runtime settings.
+
+    One row per (chat_id, setting key). A missing row means the group uses
+    the global value of the setting.
+    """
+
+    def __init__(self, db_connection: DatabaseConnection):
+        self.db_connection = db_connection
+
+    async def get_all(self) -> List[Tuple[int, str, str]]:
+        """All saved overrides as (chat_id, key, value)."""
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT chat_id, key, value FROM group_settings ORDER BY chat_id, key"
+        )
+        rows = await cursor.fetchall()
+        return [(row['chat_id'], row['key'], row['value']) for row in rows]
+
+    async def set(self, chat_id: int, key: str, value: str) -> None:
+        """Save one override."""
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO group_settings (chat_id, key, value, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id, key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                (chat_id, key, value, datetime.now())
+            )
+            await conn.commit()
+        except Exception as e:
+            logger.error(f"Failed to save group setting: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+
+    async def delete(self, chat_id: int, key: str) -> None:
+        """Remove one override (the group goes back to the global value)."""
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute(
+                "DELETE FROM group_settings WHERE chat_id = ? AND key = ?", (chat_id, key)
+            )
+            await conn.commit()
+        except Exception as e:
+            logger.error(f"Failed to delete group setting: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+
+    async def delete_chat(self, chat_id: int) -> int:
+        """Remove all overrides of a group. Returns the number of removed rows."""
+        conn = await self.db_connection.get_connection()
+        try:
+            cursor = await conn.execute("DELETE FROM group_settings WHERE chat_id = ?", (chat_id,))
+            await conn.commit()
+            return cursor.rowcount
+        except Exception as e:
+            logger.error(f"Failed to delete group settings: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+
+    async def move_chat(self, old_chat_id: int, new_chat_id: int) -> int:
+        """
+        Move overrides to a new chat id (group -> supergroup migration).
+
+        Values already saved for the new id win. Returns the number of moved rows.
+        """
+        conn = await self.db_connection.get_connection()
+        try:
+            cursor = await conn.execute(
+                "UPDATE OR IGNORE group_settings SET chat_id = ? WHERE chat_id = ?",
+                (new_chat_id, old_chat_id)
+            )
+            moved = cursor.rowcount
+            await conn.execute("DELETE FROM group_settings WHERE chat_id = ?", (old_chat_id,))
+            await conn.commit()
+            return moved
+        except Exception as e:
+            logger.error(
+                f"Failed to move group settings {old_chat_id} -> {new_chat_id}: {e}",
+                exc_info=True
+            )
+            await conn.rollback()
+            raise

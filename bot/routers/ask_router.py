@@ -122,7 +122,11 @@ def _pick_media(message: Message):
     return None
 
 
-async def _extract_image_description(message: Message, openai_client: OpenAIClient) -> str | None:
+async def _extract_image_description(
+    message: Message,
+    openai_client: OpenAIClient,
+    overrides: dict | None = None,
+) -> str | None:
     """
     Extract and describe an image attachment from the message or its reply.
 
@@ -132,6 +136,7 @@ async def _extract_image_description(message: Message, openai_client: OpenAIClie
     Args:
         message: Telegram message (may contain media or reply to media)
         openai_client: OpenAI client with vision support
+        overrides: Settings of the group (vision model and limits), if any
 
     Returns:
         Image description string or None if no image found or description failed
@@ -142,7 +147,10 @@ async def _extract_image_description(message: Message, openai_client: OpenAIClie
 
     kind, source, media = picked
     is_photo = kind == "photo"
-    cache_key = (media.file_unique_id, openai_client.vision_model)
+    vision_model = (overrides or {}).get("vision_model") or openai_client.vision_model
+    cache_key = (media.file_unique_id, vision_model)
+    # Keep the call identical to the global one when the group has no overrides
+    extra = {"overrides": overrides} if overrides else {}
 
     if not is_photo:
         cached = _cache_get(cache_key)
@@ -168,7 +176,7 @@ async def _extract_image_description(message: Message, openai_client: OpenAIClie
         image_data = buf.getvalue()
 
         if is_photo:
-            description = await openai_client.describe_image(image_data)
+            description = await openai_client.describe_image(image_data, **extra)
             logger.info(
                 "Image described successfully",
                 extra={"description_length": len(description)}
@@ -179,6 +187,7 @@ async def _extract_image_description(message: Message, openai_client: OpenAIClie
             image_data,
             system_prompt=STICKER_DESCRIPTION_SYSTEM_PROMPT,
             mime_type=_detect_mime(image_data),
+            **extra,
         )
         description = (description or "").strip()
         if not description or description == _FAILED_DESCRIPTION:
@@ -271,9 +280,14 @@ async def _handle_question(
         # Try to extract and describe image if vision is enabled
         image_description = None
         openai_client = analysis_service.openai_client
+        overrides = analysis_service.group_overrides(message.chat.id)
+        if not isinstance(overrides, dict):
+            overrides = {}
         
-        if openai_client.vision_enabled:
-            image_description = await _extract_image_description(message, openai_client)
+        if overrides.get("vision_enabled", openai_client.vision_enabled):
+            image_description = await _extract_image_description(
+                message, openai_client, overrides
+            )
         
         # The default "what is in this image?" question makes no sense when we
         # have no image description (sticker, GIF, vision off or failed): the

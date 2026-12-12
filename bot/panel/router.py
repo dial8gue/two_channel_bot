@@ -1,9 +1,10 @@
 """Commands that open the admin panel and wiring of the panel dialog."""
 import logging
+import re
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
-from aiogram.filters import Command, CommandStart, ExceptionTypeFilter, Filter
+from aiogram.filters import Command, CommandObject, CommandStart, ExceptionTypeFilter, Filter
 from aiogram.types import ErrorEvent, Message
 from aiogram_dialog import DialogManager, ShowMode, StartMode, setup_dialogs
 from aiogram_dialog.api.exceptions import OutdatedIntent, UnknownIntent
@@ -11,11 +12,20 @@ from aiogram_dialog.api.internal import CONTEXT_KEY
 
 from bot.filters.admin_filter import IsAdminFilter
 from bot.panel.states import INPUT_STATES, Panel
-from bot.panel.windows import create_panel_dialog
+from bot.panel.windows import SCOPE_KEY, create_panel_dialog
 from config.settings import Config
+from services.settings_service import SETTINGS_BY_KEY
 
 
 logger = logging.getLogger(__name__)
+
+# Deep link payload: edit one setting of a group (see group_panel_router)
+GROUP_SETTING_LINK = re.compile(r"^gs_(-?\d+)_([a-z_]+)$")
+
+
+def group_setting_payload(chat_id: int, key: str) -> str:
+    """Start payload of the link that opens a group setting input in the private chat."""
+    return f"gs_{chat_id}_{key}"
 
 
 class PanelInputFilter(Filter):
@@ -56,8 +66,28 @@ def create_panel_router(config: Config, message_manager=None) -> Router:
         await _open(dialog_manager, Panel.main)
 
     @router.message(CommandStart(), private, admin_filter)
-    async def cmd_start(message: Message, dialog_manager: DialogManager):
-        """/start and the t.me/<bot>?start=admin link open the panel for the admin."""
+    async def cmd_start(message: Message, dialog_manager: DialogManager, command: CommandObject):
+        """
+        /start and the t.me/<bot>?start=admin link open the panel for the admin.
+
+        t.me/<bot>?start=gs_<chat_id>_<key> (from the group panel) opens the
+        input of one group setting: typing a value in the group itself would
+        show it to everyone and put it into the chat log.
+        """
+        match = GROUP_SETTING_LINK.match(command.args or "")
+        spec = SETTINGS_BY_KEY.get(match.group(2)) if match else None
+        if spec is not None and spec.per_group:
+            chat_id = int(match.group(1))
+            await dialog_manager.start(
+                Panel.input,
+                data={
+                    SCOPE_KEY: chat_id, "chat_id": chat_id,
+                    "key": spec.key, "section": spec.section,
+                },
+                mode=StartMode.RESET_STACK,
+                show_mode=ShowMode.SEND,
+            )
+            return
         await _open(dialog_manager, Panel.main)
 
     @router.message(Command("stats"), private, admin_filter)

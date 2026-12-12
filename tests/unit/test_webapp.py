@@ -164,7 +164,8 @@ class TestApi:
 
     async def test_groups_and_toggle(self, app_env):
         groups = await (await app_env.client.get("/api/groups", headers=auth())).json()
-        assert groups == [{"chat_id": GROUP_ID, "title": "<b>Группа</b>", "enabled": True, "messages": 3}]
+        assert groups == [{"chat_id": GROUP_ID, "title": "<b>Группа</b>", "enabled": True,
+                       "messages": 3, "overridden": 0}]
         response = await app_env.client.post(f"/api/groups/{GROUP_ID}/toggle", json={}, headers=auth())
         assert (await response.json())["enabled"] is False
         app_env.admin_service.toggle_group.assert_awaited_once_with(GROUP_ID, enabled=False)

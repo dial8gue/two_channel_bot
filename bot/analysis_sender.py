@@ -16,6 +16,15 @@ logger = logging.getLogger(__name__)
 _background_tasks: Set[asyncio.Task] = set()
 
 
+def _default_period(
+    analysis_service: AnalysisService, config: Config, chat_id: Optional[int]
+) -> int:
+    """Analysis period of the group if it has its own, otherwise the global one."""
+    if chat_id and isinstance(analysis_service, AnalysisService):
+        return analysis_service.default_period_hours(chat_id)
+    return config.analysis_period_hours
+
+
 async def perform_analysis_and_send(
     bot: Bot,
     target_chat_id: int,
@@ -46,7 +55,7 @@ async def perform_analysis_and_send(
     
     try:
         operation_chat_id = chat_id_to_analyze if chat_id_to_analyze is not None else 0
-        period_hours = hours or config.analysis_period_hours
+        period_hours = hours or _default_period(analysis_service, config, chat_id_to_analyze)
         
         analysis_result, from_cache = await analysis_service.analyze_messages_with_debounce(
             hours=period_hours,

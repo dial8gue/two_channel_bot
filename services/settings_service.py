@@ -8,6 +8,8 @@ uses the registry to load saved values at startup, change values from the
 admin panel and Mini App, and reset them back to the ``.env`` defaults.
 
 Adding a new setting means adding one ``SettingSpec`` to ``SETTINGS``.
+Settings marked ``per_group`` can also be overridden for a single group;
+a group without an override uses the global value.
 """
 import logging
 from dataclasses import dataclass, field
@@ -73,6 +75,8 @@ class SettingSpec:
     max_value: Optional[float] = None
     # Sensitive settings are edited only in the private chat / Mini App
     sensitive: bool = False
+    # Can be overridden for a single group (see SettingsService chat_id arguments)
+    per_group: bool = False
 
     @property
     def allows_text_input(self) -> bool:
@@ -131,18 +135,21 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_model(),
         setter=lambda t, v: t.openai_client.set_model(v),
         help="Модель для /analyze, /anal и ответов /ask.",
+        per_group=True,
     ),
     SettingSpec(
         key="classifier_model", label="Классификатор /ask", section="models", kind=KIND_STR,
         getter=lambda t: t.openai_client.get_classifier_model(),
         setter=lambda t, v: t.openai_client.set_classifier_model(v),
         help="Решает, нужен ли вопросу контекст чата. Подойдёт быстрая и дешёвая модель.",
+        per_group=True,
     ),
     SettingSpec(
         key="vision_model", label="Vision-модель", section="models", kind=KIND_STR,
         getter=lambda t: t.openai_client.get_vision_model(),
         setter=lambda t, v: t.openai_client.set_vision_model(v),
         help="Описывает картинки, стикеры и GIF.",
+        per_group=True,
     ),
     # --- Connection ---
     SettingSpec(
@@ -175,6 +182,7 @@ SETTINGS: List[SettingSpec] = [
         setter=_set_analysis_period,
         help="Сколько часов истории берёт /analyze по умолчанию.",
         unit="ч", presets=(6, 12, 24, 48), min_value=1, max_value=24 * 30,
+        per_group=True,
     ),
     SettingSpec(
         key="max_tokens", label="max_tokens", section="analysis", kind=KIND_INT,
@@ -182,6 +190,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_max_tokens(v),
         help="Лимит токенов ответа при анализе.",
         presets=(2000, 4000, 8000), min_value=1, max_value=200_000,
+        per_group=True,
     ),
     SettingSpec(
         key="temperature", label="temperature", section="analysis", kind=KIND_FLOAT,
@@ -189,12 +198,14 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_temperature(v),
         help=_TEMPERATURE_HELP,
         presets=(0.3, 0.7, 0.8, 1.0, 1.2), min_value=0.0, max_value=2.0,
+        per_group=True,
     ),
     SettingSpec(
         key="reasoning_effort", label="reasoning", section="analysis", kind=KIND_CHOICE,
         getter=lambda t: t.openai_client.get_reasoning_effort() or "default",
         setter=lambda t, v: t.openai_client.set_reasoning_effort(v),
         help=_REASONING_HELP, choices=_REASONING_CHOICES,
+        per_group=True,
     ),
     # --- /ask answers ---
     SettingSpec(
@@ -203,6 +214,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_inline_max_tokens(v),
         help="Лимит токенов ответа. Reasoning-моделям нужен запас.",
         presets=(500, 1000, 2000, 4000), min_value=1, max_value=200_000,
+        per_group=True,
     ),
     SettingSpec(
         key="inline_temperature", label="temperature", section="ask", kind=KIND_FLOAT,
@@ -210,12 +222,14 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_inline_temperature(v),
         help=_TEMPERATURE_HELP,
         presets=(0.3, 0.7, 0.8, 1.0, 1.2), min_value=0.0, max_value=2.0,
+        per_group=True,
     ),
     SettingSpec(
         key="inline_reasoning_effort", label="reasoning", section="ask", kind=KIND_CHOICE,
         getter=lambda t: t.openai_client.get_inline_reasoning_effort() or "default",
         setter=lambda t, v: t.openai_client.set_inline_reasoning_effort(v),
         help=_REASONING_HELP, choices=_REASONING_CHOICES,
+        per_group=True,
     ),
     SettingSpec(
         key="inline_context_messages", label="Контекст", section="ask", kind=KIND_INT,
@@ -223,6 +237,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_inline_context_messages(v),
         help="Сколько сообщений брать до и после цитаты (без цитаты — последние N).",
         unit="сообщ.", presets=(5, 10, 20, 30), min_value=1, max_value=500,
+        per_group=True,
     ),
     SettingSpec(
         key="inline_debounce_seconds", label="Антиспам", section="ask", kind=KIND_INT,
@@ -230,6 +245,7 @@ SETTINGS: List[SettingSpec] = [
         setter=_set_attr("analysis_service", "inline_debounce_seconds"),
         help="Пауза между вопросами одного пользователя.",
         unit="сек", presets=(30, 60, 600, 3600), min_value=1, max_value=7 * 24 * 3600,
+        per_group=True,
     ),
     # --- Vision ---
     SettingSpec(
@@ -237,6 +253,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: bool(t.openai_client.vision_enabled),
         setter=_set_attr("openai_client", "vision_enabled"),
         help="Описывать картинки, стикеры и GIF для анализа и ответов.",
+        per_group=True,
     ),
     SettingSpec(
         key="vision_max_tokens", label="max_tokens", section="vision", kind=KIND_INT,
@@ -244,6 +261,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_vision_max_tokens(v),
         help="Лимит токенов на одно описание.",
         presets=(1000, 2000, 4000), min_value=1, max_value=100_000,
+        per_group=True,
     ),
     # --- Web Search ---
     SettingSpec(
@@ -251,6 +269,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_web_search_enabled(),
         setter=lambda t, v: t.openai_client.set_web_search_enabled(v),
         help="Работает только через OpenRouter (Base URL https://openrouter.ai/api/v1).",
+        per_group=True,
     ),
     SettingSpec(
         key="web_search_engine", label="Движок", section="web", kind=KIND_CHOICE,
@@ -260,6 +279,7 @@ SETTINGS: List[SettingSpec] = [
              "firecrawl требует BYOK.",
         choices=(("auto", "auto"), ("exa", "exa"), ("native", "native"),
                  ("firecrawl", "firecrawl"), ("parallel", "parallel")),
+        per_group=True,
     ),
     SettingSpec(
         key="web_search_max_results", label="Результатов на поиск", section="web", kind=KIND_INT,
@@ -267,6 +287,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_max_results(v),
         help="Сколько результатов возвращает один поиск.",
         presets=(3, 5, 10), min_value=1, max_value=25,
+        per_group=True,
     ),
     SettingSpec(
         key="web_search_max_total_results", label="Результатов всего", section="web",
@@ -275,6 +296,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_max_total_results(v),
         help="Потолок результатов на один вопрос (защита от агентских петель).",
         presets=(3, 5, 10), min_value=1, max_value=100,
+        per_group=True,
     ),
     SettingSpec(
         key="web_search_context_size", label="Размер фрагмента", section="web", kind=KIND_CHOICE,
@@ -282,6 +304,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_context_size(v),
         help="Сколько текста из каждого результата попадает в промпт. low — дешевле всего.",
         choices=(("low", "low"), ("medium", "medium"), ("high", "high")),
+        per_group=True,
     ),
     # --- Guest Mode ---
     SettingSpec(
@@ -305,6 +328,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_persona(v),
         help="Кто бот, как шутит, насколько дерзок, что запрещено. "
              "Правила формата и длины ответов остаются прежними.",
+        per_group=True,
     ),
     # --- Data ---
     SettingSpec(
@@ -334,6 +358,19 @@ def get_spec(key: str) -> SettingSpec:
 def section_specs(section_id: str) -> List[SettingSpec]:
     """Settings that belong to a section, in registry order."""
     return [spec for spec in SETTINGS if spec.section == section_id]
+
+
+def group_specs(section_id: Optional[str] = None) -> List[SettingSpec]:
+    """Settings that can be overridden per group (optionally of one section)."""
+    return [
+        spec for spec in SETTINGS
+        if spec.per_group and (section_id is None or spec.section == section_id)
+    ]
+
+
+def group_sections() -> List[Section]:
+    """Sections that have at least one per-group setting, in display order."""
+    return [section for section in SECTIONS if group_specs(section.id)]
 
 
 # ---------------------------------------------------------------------- #
@@ -477,10 +514,19 @@ def display_value(spec: SettingSpec, value: Any) -> str:
 # ---------------------------------------------------------------------- #
 
 class SettingsService:
-    """Reads, changes and persists runtime settings described in ``SETTINGS``."""
+    """
+    Reads, changes and persists runtime settings described in ``SETTINGS``.
 
-    def __init__(self, config_repository, targets: SettingsTargets):
+    Methods take an optional ``chat_id``. Without it they work with the global
+    value (saved in the ``config`` table, applied to the live objects). With it
+    they work with the override of one group (``group_settings`` table, kept in
+    memory and handed to the services per request via ``group_overrides``).
+    A group without an override uses the global value.
+    """
+
+    def __init__(self, config_repository, targets: SettingsTargets, group_repository=None):
         self.config_repository = config_repository
+        self.group_repository = group_repository
         self.targets = targets
         # Values before any DB override: the .env / code defaults
         self._defaults: Dict[str, Any] = {
@@ -488,6 +534,8 @@ class SettingsService:
         }
         # Keys that have a saved value in the DB
         self._overridden: set = set()
+        # Per-group overrides: {chat_id: {key: typed value}}
+        self._groups: Dict[int, Dict[str, Any]] = {}
 
     async def load_all(self) -> None:
         """Apply values saved in the DB on top of the .env defaults."""
@@ -511,31 +559,99 @@ class SettingsService:
             self._overridden.add(spec.key)
             shown = display_value(spec, value)
             logger.info(f"Loaded saved {spec.key} from database: {shown}")
+        await self._load_groups()
 
-    def get(self, key: str) -> Any:
-        """Current live value."""
+    async def _load_groups(self) -> None:
+        if self.group_repository is None:
+            return
+        try:
+            rows = await self.group_repository.get_all()
+        except Exception as e:
+            logger.error(f"Failed to read group settings: {e}", exc_info=True)
+            return
+        for chat_id, key, raw in rows:
+            spec = SETTINGS_BY_KEY.get(key)
+            if spec is None or not spec.per_group:
+                logger.warning(f"Ignoring unknown group setting {key} for chat {chat_id}")
+                continue
+            try:
+                value = from_db(spec, raw)
+            except (ValueError, TypeError) as e:
+                logger.warning(f"Ignoring invalid group setting {key} for chat {chat_id}: {e}")
+                continue
+            self._groups.setdefault(chat_id, {})[key] = value
+        if self._groups:
+            logger.info(
+                "Loaded group settings",
+                extra={"groups": len(self._groups),
+                       "values": sum(len(v) for v in self._groups.values())},
+            )
+
+    def _group_spec(self, key: str) -> SettingSpec:
+        """Spec of a setting that may be changed for a group, or ValueError."""
         spec = get_spec(key)
+        if not spec.per_group:
+            raise ValueError("Эта настройка общая для всех групп.")
+        if self.group_repository is None:
+            raise ValueError("Настройки групп недоступны.")
+        return spec
+
+    # ------------------------------------------------------------------ #
+    # Reading                                                            #
+    # ------------------------------------------------------------------ #
+
+    def get(self, key: str, chat_id: Optional[int] = None) -> Any:
+        """Current value: the group's override if any, otherwise the global value."""
+        spec = get_spec(key)
+        if chat_id is not None:
+            values = self._groups.get(chat_id)
+            if values and key in values:
+                return values[key]
         return spec.getter(self.targets)
 
-    def get_default(self, key: str) -> Any:
-        """Value from .env / code defaults."""
+    def get_default(self, key: str, chat_id: Optional[int] = None) -> Any:
+        """
+        Value a reset brings back: the .env / code default for the global
+        setting, the current global value for a group.
+        """
+        if chat_id is not None:
+            return self.get(key)
         return self._defaults[key]
 
-    def is_overridden(self, key: str) -> bool:
-        """Whether the value is saved in the DB (set from the panel)."""
+    def is_overridden(self, key: str, chat_id: Optional[int] = None) -> bool:
+        """Whether the value is saved in the DB (globally or for the group)."""
+        if chat_id is not None:
+            return key in self._groups.get(chat_id, {})
         return key in self._overridden
 
-    def display(self, key: str) -> str:
+    def display(self, key: str, chat_id: Optional[int] = None) -> str:
         spec = get_spec(key)
-        return display_value(spec, self.get(key))
+        return display_value(spec, self.get(key, chat_id))
 
-    async def set(self, key: str, value: Any) -> Any:
+    def group_overrides(self, chat_id: Optional[int]) -> Dict[str, Any]:
+        """Copy of the group's overrides {key: typed value}; empty when none."""
+        if chat_id is None:
+            return {}
+        return dict(self._groups.get(chat_id, {}))
+
+    def overridden_keys(self, chat_id: int) -> List[str]:
+        """Keys overridden for the group, in registry order."""
+        values = self._groups.get(chat_id, {})
+        return [spec.key for spec in SETTINGS if spec.key in values]
+
+    # ------------------------------------------------------------------ #
+    # Changing                                                           #
+    # ------------------------------------------------------------------ #
+
+    async def set(self, key: str, value: Any, chat_id: Optional[int] = None) -> Any:
         """
-        Validate, apply and persist a new value.
+        Validate, apply and persist a new value (for one group if ``chat_id``).
 
         Returns the typed value. Raises ValueError for invalid input; nothing
         is saved in that case.
         """
+        if chat_id is not None:
+            return await self._set_for_group(key, value, chat_id)
         spec = get_spec(key)
         typed = coerce(spec, value)
         previous = spec.getter(self.targets)
@@ -553,16 +669,40 @@ class SettingsService:
         )
         return typed
 
-    async def toggle(self, key: str) -> bool:
+    async def _set_for_group(self, key: str, value: Any, chat_id: int) -> Any:
+        spec = self._group_spec(key)
+        typed = coerce(spec, value)
+        await self.group_repository.set(chat_id, key, to_db(spec, typed))
+        self._groups.setdefault(chat_id, {})[key] = typed
+        logger.info(
+            "Group setting changed",
+            extra={"chat_id": chat_id, "key": key, "value": display_value(spec, typed)},
+        )
+        return typed
+
+    async def toggle(self, key: str, chat_id: Optional[int] = None) -> bool:
         """Flip a boolean setting and return the new value."""
         spec = get_spec(key)
         if spec.kind != KIND_BOOL:
             raise ValueError(f"{key} is not a boolean setting")
-        return await self.set(key, not self.get(key))
+        return await self.set(key, not self.get(key, chat_id), chat_id=chat_id)
 
-    async def reset(self, key: str) -> Any:
-        """Remove the saved value and go back to the .env default."""
+    async def reset(self, key: str, chat_id: Optional[int] = None) -> Any:
+        """
+        Remove the saved value: the global setting goes back to the .env
+        default, a group goes back to the global value.
+        """
         spec = get_spec(key)
+        if chat_id is not None:
+            self._group_spec(key)
+            await self.group_repository.delete(chat_id, key)
+            values = self._groups.get(chat_id)
+            if values is not None:
+                values.pop(key, None)
+                if not values:
+                    del self._groups[chat_id]
+            logger.info("Group setting reset", extra={"chat_id": chat_id, "key": key})
+            return self.get(key)
         await self.config_repository.delete(key)
         default = self._defaults[key]
         spec.setter(self.targets, default)
@@ -570,11 +710,38 @@ class SettingsService:
         logger.info("Setting reset to default", extra={"key": key})
         return default
 
-    def describe(self, key: str) -> Dict[str, Any]:
-        """All data the admin UI needs to show one setting."""
+    async def reset_group(self, chat_id: int) -> int:
+        """Remove all overrides of the group. Returns how many were removed."""
+        if self.group_repository is None:
+            return 0
+        await self.group_repository.delete_chat(chat_id)
+        removed = len(self._groups.pop(chat_id, {}))
+        logger.info("Group settings reset", extra={"chat_id": chat_id, "removed": removed})
+        return removed
+
+    async def move_group(self, old_chat_id: int, new_chat_id: int) -> None:
+        """Move overrides to the new chat id after a group -> supergroup migration."""
+        if self.group_repository is None or old_chat_id == new_chat_id:
+            return
+        await self.group_repository.move_chat(old_chat_id, new_chat_id)
+        old_values = self._groups.pop(old_chat_id, {})
+        if old_values:
+            # Values already set for the new id win, like in the repository
+            self._groups[new_chat_id] = {**old_values, **self._groups.get(new_chat_id, {})}
+            logger.info(
+                "Group settings moved",
+                extra={"old_chat_id": old_chat_id, "new_chat_id": new_chat_id},
+            )
+
+    # ------------------------------------------------------------------ #
+    # UI helpers                                                         #
+    # ------------------------------------------------------------------ #
+
+    def describe(self, key: str, chat_id: Optional[int] = None) -> Dict[str, Any]:
+        """All data the admin UI needs to show one setting (of one group if ``chat_id``)."""
         spec = get_spec(key)
-        value = self.get(key)
-        default = self._defaults[key]
+        value = self.get(key, chat_id)
+        default = self.get_default(key, chat_id)
         return {
             "key": spec.key,
             "label": spec.label,
@@ -585,17 +752,20 @@ class SettingsService:
             # Never hand out secrets, only their masked form in "display"
             "value": None if spec.kind == KIND_SECRET else value,
             "display": display_value(spec, value),
+            # For a group: the global value it falls back to
             "default_display": display_value(spec, default),
-            "overridden": self.is_overridden(key),
+            "overridden": self.is_overridden(key, chat_id),
             "sensitive": spec.sensitive,
-            "options": self.options(key),
+            "per_group": spec.per_group,
+            "scope": "group" if chat_id is not None else "global",
+            "options": self.options(key, chat_id),
             "text_input": spec.allows_text_input,
         }
 
-    def options(self, key: str) -> List[Dict[str, Any]]:
+    def options(self, key: str, chat_id: Optional[int] = None) -> List[Dict[str, Any]]:
         """Quick-pick values for the UI: choices or presets with the current one marked."""
         spec = get_spec(key)
-        current = self.get(key)
+        current = self.get(key, chat_id)
         result: List[Dict[str, Any]] = []
         if spec.kind == KIND_CHOICE:
             pairs = list(spec.choices)
@@ -614,9 +784,9 @@ class SettingsService:
             })
         return result
 
-    async def set_option(self, key: str, index: int) -> Any:
+    async def set_option(self, key: str, index: int, chat_id: Optional[int] = None) -> Any:
         """Apply the quick-pick option with the given index."""
-        options = self.options(key)
+        options = self.options(key, chat_id)
         if not 0 <= index < len(options):
             raise ValueError("Неизвестный вариант.")
-        return await self.set(key, options[index]["value"])
+        return await self.set(key, options[index]["value"], chat_id=chat_id)
