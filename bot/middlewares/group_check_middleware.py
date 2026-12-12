@@ -89,7 +89,11 @@ class GroupCheckMiddleware(BaseMiddleware):
                 )
                 
                 try:
-                    await event.answer("Я отключен моим разработчиком в этой конфе.")
+                    # "is True": test doubles return truthy mocks
+                    if await admin_service.is_group_pending(event.chat.id) is True:
+                        await event.answer("⏳ Жду разрешения администратора бота.")
+                    else:
+                        await event.answer("Я отключен моим разработчиком в этой конфе.")
                 except Exception as e:
                     logger.error(f"Failed to send disabled notification: {e}")
             else:

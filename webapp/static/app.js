@@ -636,7 +636,8 @@ function personaScreen(info, chatId) {
 
 function groupMeta(group) {
   const parts = [t("{count} сообщ.", { count: group.messages })];
-  if (!group.enabled) parts.push(t("⛔ выключен"));
+  if (group.pending) parts.push(t("⏳ ждёт разрешения"));
+  else if (!group.enabled) parts.push(t("⛔ выключен"));
   return parts.join(" · ");
 }
 
@@ -680,8 +681,10 @@ async function groupScreen(chatId) {
 
   return [
     head(group.title, t("{count} сообщ. · {chat_id}", { count: group.messages, chat_id: group.chat_id })),
-    section({ footer: t("Выключенный бот не собирает сообщения и не отвечает в группе.") },
-      toggleCell({ title: t("Бот активен в группе"), checked: group.enabled, onToggle: toggle })),
+    section({ footer: group.pending
+      ? t("Бота добавил не админ. Включите, чтобы разрешить группу, или покиньте её.")
+      : t("Выключенный бот не собирает сообщения и не отвечает в группе.") },
+    toggleCell({ title: t("Бот активен в группе"), checked: group.enabled, onToggle: toggle })),
     section({}, navCell(t("🎛️ Настройки группы"), () => groupSettingsScreen(chatId), { value: group.overridden || null })),
     section({}, cell({ ...iconTitle(t("🚪 Покинуть группу")), tone: "destructive", onClick: leave })),
   ];

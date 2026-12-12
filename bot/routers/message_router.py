@@ -3,8 +3,8 @@
 import logging
 from datetime import datetime
 
-from aiogram import Router
-from aiogram.types import Message, ChatMemberUpdated
+from aiogram import F, Router
+from aiogram.types import CallbackQuery, Message, ChatMemberUpdated
 from aiogram.filters import ChatMemberUpdatedFilter, JOIN_TRANSITION, LEAVE_TRANSITION
 from aiogram.enums import ChatType
 from aiogram.dispatcher.event.bases import SkipHandler
@@ -20,12 +20,41 @@ logger = logging.getLogger(__name__)
 router = Router(name="message_router")
 
 
-async def notify_admin_about_membership(event: ChatMemberUpdated, data: dict, added: bool) -> None:
+PENDING_GROUP_TEXT = "⏳ Привет! Я начну работать здесь, когда это разрешит мой администратор."
+APPROVED_GROUP_TEXT = "✅ Администратор разрешил мне работать здесь."
+GROUP_CALLBACK_PREFIX = "grp:"
+
+
+def needs_approval(event: ChatMemberUpdated, config) -> bool:
+    """The bot was added by someone other than the admin and approval is required."""
+    user = event.from_user
+    if config is None or user is None:
+        return False
+    if user.id == config.admin_id or user.id == event.bot.id:
+        return False
+    return bool(getattr(config, "group_approval_required", True))
+
+
+def group_request_keyboard(chat_id: int, lang: str):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from utils.i18n import tr
+
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=tr("✅ Разрешить", lang), style="success",
+                             callback_data=f"{GROUP_CALLBACK_PREFIX}allow:{chat_id}"),
+        InlineKeyboardButton(text=tr("🚪 Выйти из группы", lang), style="danger",
+                             callback_data=f"{GROUP_CALLBACK_PREFIX}leave:{chat_id}"),
+    ]])
+
+
+async def notify_admin_about_membership(event: ChatMemberUpdated, data: dict, added: bool,
+                                        approval: bool = False) -> None:
     """
     Tell the admin in private chat that someone else added or removed the bot.
     
     Nothing is sent when the change was made by the admin or by the bot itself
     (leaving from the panel / Mini App). Sending errors are only logged.
+    With ``approval`` the message asks the admin to allow the group or leave it.
     """
     config = data.get("config")
     user = event.from_user
@@ -49,7 +78,15 @@ async def notify_admin_about_membership(event: ChatMemberUpdated, data: dict, ad
         "title": escape(chat.title or str(chat.id)),
         "chat_id": chat.id,
     }
-    if added:
+    markup = None
+    if added and approval:
+        text = tr(
+            "🙋 {user} добавил(а) бота в группу «{title}» (ID: <code>{chat_id}</code>). "
+            "Бот не работает в группе, пока вы не разрешите.",
+            lang, **params,
+        )
+        markup = group_request_keyboard(chat.id, lang)
+    elif added:
         text = tr("➕ {user} добавил(а) бота в группу «{title}» (ID: <code>{chat_id}</code>).", lang, **params)
     else:
         text = tr(
@@ -58,9 +95,61 @@ async def notify_admin_about_membership(event: ChatMemberUpdated, data: dict, ad
             lang, **params,
         )
     try:
-        await event.bot.send_message(config.admin_id, text, parse_mode=ParseMode.HTML)
+        await event.bot.send_message(config.admin_id, text, parse_mode=ParseMode.HTML, reply_markup=markup)
     except Exception as e:
         logger.warning(f"Failed to notify admin about bot membership change in {chat.id}: {e}")
+
+
+@router.callback_query(F.data.startswith(GROUP_CALLBACK_PREFIX))
+async def on_group_request_decision(callback: CallbackQuery, admin_service: AdminService, **kwargs):
+    """The admin allows a group added by someone else, or makes the bot leave it."""
+    from html import escape
+    from aiogram.enums import ParseMode
+    from bot.group_actions import leave_group
+    from utils.i18n import resolve_lang, tr, ui_language_setting
+
+    config = kwargs.get("config")
+    if config is None or callback.from_user.id != config.admin_id:
+        await callback.answer()
+        return
+    lang = resolve_lang(ui_language_setting(kwargs.get("settings_service")))
+    try:
+        action, raw_id = callback.data[len(GROUP_CALLBACK_PREFIX):].split(":", 1)
+        chat_id = int(raw_id)
+    except ValueError:
+        await callback.answer()
+        return
+    group = await admin_service.get_group(chat_id)
+    if group is None:
+        result = tr("Бота уже нет в этой группе", lang)
+    elif action == "allow":
+        await admin_service.toggle_group(chat_id, enabled=True)
+        result = tr("✅ Бот работает в группе", lang)
+        try:
+            await callback.bot.send_message(chat_id, APPROVED_GROUP_TEXT, parse_mode=None)
+        except Exception as e:
+            logger.warning(f"Failed to post the approval in {chat_id}: {e}")
+    elif action == "leave":
+        try:
+            await leave_group(callback.bot, admin_service, chat_id)
+            result = tr("🚪 Бот вышел из группы", lang)
+        except Exception as e:
+            logger.error(f"Failed to leave group {chat_id}: {e}", exc_info=True)
+            await callback.answer(tr("Не удалось покинуть группу", lang), show_alert=True)
+            return
+    else:
+        await callback.answer()
+        return
+    await callback.answer(result)
+    message = callback.message
+    if message is not None and getattr(message, "html_text", None):
+        try:
+            await message.edit_text(
+                f"{message.html_text}\n\n<b>{escape(result)}</b>",
+                parse_mode=ParseMode.HTML, reply_markup=None,
+            )
+        except Exception as e:
+            logger.debug(f"Could not update the group request message: {e}")
 
 
 @router.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
@@ -86,16 +175,26 @@ async def on_bot_added_to_group(event: ChatMemberUpdated, admin_service: AdminSe
             extra={"chat_id": chat.id, "chat_title": chat.title}
         )
         
-        # Register group in database
-        await admin_service.add_or_update_group(
-            chat_id=chat.id,
-            title=chat.title or f"Group {chat.id}"
-        )
+        config = kwargs.get("config")
+        title = chat.title or f"Group {chat.id}"
+        if needs_approval(event, config):
+            # Added by someone else: the bot stays off until the admin decides
+            await admin_service.request_group_approval(chat.id, title, event.from_user.id)
+            try:
+                await event.bot.send_message(chat.id, PENDING_GROUP_TEXT, parse_mode=None)
+            except Exception as e:
+                logger.warning(f"Failed to post the approval notice in {chat.id}: {e}")
+        else:
+            by_admin = bool(config and event.from_user and event.from_user.id == config.admin_id)
+            await admin_service.add_or_update_group(
+                chat_id=chat.id, title=title, enabled=True if by_admin else None,
+            )
+            if by_admin:
+                await admin_service.toggle_group(chat.id, enabled=True)
         
         logger.info(f"Group {chat.id} registered in database")
         
         # Ephemeral /admin in the admin's command menu of this group
-        config = kwargs.get("config")
         if config is not None:
             from bot.commands import set_admin_group_commands
             from utils.i18n import ui_language_setting
@@ -108,7 +207,9 @@ async def on_bot_added_to_group(event: ChatMemberUpdated, admin_service: AdminSe
         logger.error(f"Error handling bot added to group: {e}", exc_info=True)
     
     if event.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP]:
-        await notify_admin_about_membership(event, kwargs, added=True)
+        await notify_admin_about_membership(
+            event, kwargs, added=True, approval=needs_approval(event, kwargs.get("config")),
+        )
 
 
 @router.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=LEAVE_TRANSITION))

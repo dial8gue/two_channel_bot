@@ -547,6 +547,32 @@ EN = {
     "Группа и её сообщения удалены из базы.":
         "➖ {user} removed the bot from the group “{title}” (ID: <code>{chat_id}</code>). "
         "The group and its messages were deleted from the database.",
+    # Approval of groups added by someone else
+    "🔐 Новые группы": "🔐 New groups",
+    "Что делать, когда бота добавляет в группу не админ.":
+        "What to do when someone other than the admin adds the bot to a group.",
+    "Разрешение админа": "Admin approval",
+    "Если бота добавил не админ, бот молчит и не собирает сообщения, пока админ "
+    "не разрешит группу кнопкой в личке или не включит её в «Группах». "
+    "Выключено — бот сразу работает, админу приходит уведомление.":
+        "If someone other than the admin adds the bot, it stays silent and collects nothing until "
+        "the admin allows the group with the button in the private chat or enables it in “Groups”. "
+        "Off: the bot works at once and the admin gets a notification.",
+    "🙋 {user} добавил(а) бота в группу «{title}» (ID: <code>{chat_id}</code>). "
+    "Бот не работает в группе, пока вы не разрешите.":
+        "🙋 {user} added the bot to the group “{title}” (ID: <code>{chat_id}</code>). "
+        "The bot stays off in the group until you allow it.",
+    "🚪 Выйти из группы": "🚪 Leave the group",
+    "Бота уже нет в этой группе": "The bot is no longer in this group",
+    "✅ Бот работает в группе": "✅ The bot works in the group",
+    "🚪 Бот вышел из группы": "🚪 The bot left the group",
+    "⏳ — ждёт вашего разрешения: бота добавил кто-то другой.":
+        "⏳ — waits for your approval: someone else added the bot.",
+    "⏳ ждёт вашего разрешения": "⏳ waits for your approval",
+    "✅ Разрешить группу": "✅ Allow the group",
+    "⏳ ждёт разрешения": "⏳ waits for approval",
+    "Бота добавил не админ. Включите, чтобы разрешить группу, или покиньте её.":
+        "Someone other than the admin added the bot. Turn it on to allow the group, or leave it.",
     # Threads: section, settings and commands
     "🧵 Треды": "🧵 Threads",
     "Диалоги с ботом в темах личного чата: доступ, история и лимиты.":

@@ -1087,6 +1087,45 @@ class GroupRepository:
             await conn.rollback()
             raise
     
+    async def add_request(self, chat_id: int, requested_by: Optional[int]) -> None:
+        """Mark the group as waiting for the admin's approval."""
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute(
+                """
+                INSERT INTO group_requests (chat_id, requested_by, requested_at) VALUES (?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    requested_by = excluded.requested_by, requested_at = excluded.requested_at
+                """,
+                (chat_id, requested_by, datetime.now())
+            )
+            await conn.commit()
+        except Exception as e:
+            logger.error(f"Failed to save group request: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+
+    async def remove_request(self, chat_id: int) -> None:
+        conn = await self.db_connection.get_connection()
+        try:
+            await conn.execute("DELETE FROM group_requests WHERE chat_id = ?", (chat_id,))
+            await conn.commit()
+        except Exception as e:
+            logger.error(f"Failed to remove group request: {e}", exc_info=True)
+            await conn.rollback()
+            raise
+
+    async def pending_ids(self) -> set:
+        """Chat ids of groups waiting for approval."""
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute("SELECT chat_id FROM group_requests")
+        return {row['chat_id'] for row in await cursor.fetchall()}
+
+    async def is_pending(self, chat_id: int) -> bool:
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute("SELECT 1 FROM group_requests WHERE chat_id = ?", (chat_id,))
+        return await cursor.fetchone() is not None
+
     async def delete(self, chat_id: int) -> None:
         """
         Delete group from database.
@@ -1098,6 +1137,7 @@ class GroupRepository:
         
         try:
             await conn.execute("DELETE FROM groups WHERE chat_id = ?", (chat_id,))
+            await conn.execute("DELETE FROM group_requests WHERE chat_id = ?", (chat_id,))
             await conn.commit()
             logger.debug(f"Group {chat_id} deleted")
             

@@ -93,6 +93,8 @@ class Config:
     webapp_port: int = 8080
     # Language of the admin panel and Mini App: auto | ru | en
     ui_language: str = "auto"
+    # A group added by someone other than the admin waits for the admin's approval
+    group_approval_required: bool = True
     # Threads: dialogs with the LLM in topics of private chats with the bot
     threads_enabled: bool = True
     threads_access: str = "allowlist"  # admin | allowlist | all
@@ -180,6 +182,9 @@ class Config:
         ui_language = (os.getenv("UI_LANGUAGE") or "auto").strip().lower()
         if ui_language not in ("auto", "ru", "en"):
             raise ValueError(f"UI_LANGUAGE must be one of auto, ru, en, got: {ui_language}")
+        group_approval_required = cls._get_bool_env(
+            "GROUP_APPROVAL_REQUIRED", default=cls.group_approval_required
+        )
         threads_enabled = cls._get_bool_env("THREADS_ENABLED", default=cls.threads_enabled)
         threads_access = (os.getenv("THREADS_ACCESS") or cls.threads_access).strip().lower()
         if threads_access not in ("admin", "allowlist", "all"):
@@ -295,6 +300,7 @@ class Config:
             webapp_host=webapp_host,
             webapp_port=webapp_port,
             ui_language=ui_language,
+            group_approval_required=group_approval_required,
             threads_enabled=threads_enabled,
             threads_access=threads_access,
             threads_access_requests=threads_access_requests,

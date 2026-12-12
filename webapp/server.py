@@ -295,11 +295,15 @@ async def get_groups(request: web.Request) -> web.Response:
     counts = await _chat_counts(deps)
     groups = await deps["admin_service"].get_all_groups()
     settings = deps["settings_service"]
+    pending = await deps["admin_service"].pending_group_ids()
+    if not isinstance(pending, set):
+        pending = set()
     return web.json_response([
         {
             "chat_id": group.chat_id,
             "title": group.title,
             "enabled": group.is_enabled,
+            "pending": group.chat_id in pending,
             "messages": counts.get(group.chat_id, 0),
             "overridden": len(settings.overridden_keys(group.chat_id)),
         }

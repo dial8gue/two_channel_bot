@@ -17,6 +17,9 @@ import pytest
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatType
 
+import importlib
+# bot.routers re-exports the router under the module name
+mr = importlib.import_module("bot.routers.message_router")
 from bot.routers.message_router import router as message_router
 
 
@@ -207,14 +210,16 @@ def _membership_event(user_id: int, *, username="someone", first_name="Some <One
     return event
 
 
-def _membership_kwargs():
+def _membership_kwargs(approval=False):
     from types import SimpleNamespace
     admin_service = MagicMock()
     admin_service.add_or_update_group = AsyncMock()
     admin_service.remove_group = AsyncMock()
+    admin_service.request_group_approval = AsyncMock()
+    admin_service.toggle_group = AsyncMock()
     return {
         "admin_service": admin_service,
-        "config": SimpleNamespace(admin_id=ADMIN_ID),
+        "config": SimpleNamespace(admin_id=ADMIN_ID, group_approval_required=approval),
         "settings_service": None,
     }
 
@@ -254,6 +259,138 @@ async def test_admin_not_notified_about_own_or_bot_actions(monkeypatch, index, u
     await handler(event, **_membership_kwargs())
 
     event.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_group_added_by_other_user_waits_for_approval(monkeypatch):
+    import bot.commands
+    monkeypatch.setattr(bot.commands, "set_admin_group_commands", AsyncMock())
+    added, _ = _membership_handlers()
+    event = _membership_event(user_id=7)
+    kwargs = _membership_kwargs(approval=True)
+
+    await added(event, **kwargs)
+
+    kwargs["admin_service"].request_group_approval.assert_awaited_once_with(-100555, "Test & Group", 7)
+    kwargs["admin_service"].add_or_update_group.assert_not_awaited()
+    calls = event.bot.send_message.call_args_list
+    # Notice in the group, then the request to the admin
+    assert calls[0].args == (-100555, mr.PENDING_GROUP_TEXT)
+    assert calls[1].args[0] == ADMIN_ID
+    assert "Бот не работает в группе, пока вы не разрешите" in calls[1].args[1]
+    buttons = calls[1].kwargs["reply_markup"].inline_keyboard[0]
+    assert [b.callback_data for b in buttons] == ["grp:allow:-100555", "grp:leave:-100555"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_group_added_by_admin_is_enabled(monkeypatch):
+    import bot.commands
+    monkeypatch.setattr(bot.commands, "set_admin_group_commands", AsyncMock())
+    added, _ = _membership_handlers()
+    event = _membership_event(user_id=ADMIN_ID)
+    kwargs = _membership_kwargs(approval=True)
+
+    await added(event, **kwargs)
+
+    kwargs["admin_service"].request_group_approval.assert_not_awaited()
+    kwargs["admin_service"].add_or_update_group.assert_awaited_once_with(
+        chat_id=-100555, title="Test & Group", enabled=True,
+    )
+    kwargs["admin_service"].toggle_group.assert_awaited_once_with(-100555, enabled=True)
+    event.bot.send_message.assert_not_awaited()
+
+
+def _decision_callback(data, user_id=ADMIN_ID):
+    callback = MagicMock()
+    callback.data = data
+    callback.from_user = MagicMock(id=user_id)
+    callback.answer = AsyncMock()
+    callback.bot = AsyncMock()
+    callback.message = MagicMock(html_text="request")
+    callback.message.edit_text = AsyncMock()
+    return callback
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_admin_allows_waiting_group():
+    from types import SimpleNamespace
+    admin_service = MagicMock()
+    admin_service.get_group = AsyncMock(return_value=SimpleNamespace(chat_id=-100555))
+    admin_service.toggle_group = AsyncMock()
+    callback = _decision_callback("grp:allow:-100555")
+
+    await mr.on_group_request_decision(
+        callback, admin_service, config=SimpleNamespace(admin_id=ADMIN_ID), settings_service=None,
+    )
+
+    admin_service.toggle_group.assert_awaited_once_with(-100555, enabled=True)
+    callback.bot.send_message.assert_awaited_once()
+    assert callback.bot.send_message.call_args.args == (-100555, mr.APPROVED_GROUP_TEXT)
+    assert callback.message.edit_text.call_args.kwargs["reply_markup"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_admin_makes_bot_leave_waiting_group(monkeypatch):
+    from types import SimpleNamespace
+    import bot.group_actions
+    leave = AsyncMock()
+    monkeypatch.setattr(bot.group_actions, "leave_group", leave)
+    admin_service = MagicMock()
+    admin_service.get_group = AsyncMock(return_value=SimpleNamespace(chat_id=-100555))
+    callback = _decision_callback("grp:leave:-100555")
+
+    await mr.on_group_request_decision(
+        callback, admin_service, config=SimpleNamespace(admin_id=ADMIN_ID), settings_service=None,
+    )
+
+    leave.assert_awaited_once_with(callback.bot, admin_service, -100555)
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_only_admin_decides_on_groups():
+    from types import SimpleNamespace
+    admin_service = MagicMock()
+    admin_service.toggle_group = AsyncMock()
+    callback = _decision_callback("grp:allow:-100555", user_id=7)
+
+    await mr.on_group_request_decision(
+        callback, admin_service, config=SimpleNamespace(admin_id=ADMIN_ID), settings_service=None,
+    )
+
+    admin_service.toggle_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_group_request_storage(tmp_path):
+    from database.connection import DatabaseConnection
+    from database.repository import GroupRepository
+    from services.admin_service import AdminService
+
+    db = DatabaseConnection(str(tmp_path / "bot.db"))
+    await db.init_db()
+    try:
+        service = AdminService(MagicMock(), MagicMock(), MagicMock(), GroupRepository(db))
+        await service.request_group_approval(-100555, "Группа", 7)
+        assert await service.is_group_pending(-100555) is True
+        assert await service.is_group_enabled(-100555) is False
+        assert await service.pending_group_ids() == {-100555}
+        # A title change keeps the group off
+        await service.add_or_update_group(-100555, "Новое имя")
+        assert await service.is_group_enabled(-100555) is False
+        await service.toggle_group(-100555, enabled=True)
+        assert await service.is_group_pending(-100555) is False
+        assert await service.is_group_enabled(-100555) is True
+        await service.request_group_approval(-100777, "Другая", 8)
+        await GroupRepository(db).delete(-100777)
+        assert await service.pending_group_ids() == set()
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio

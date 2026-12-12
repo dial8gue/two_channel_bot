@@ -99,6 +99,7 @@ SECTIONS: List[Section] = [
     Section("web", "🌐 Web Search", "Поиск в интернете через OpenRouter."),
     Section("guest", "👤 Guest Mode", "Ответы в чатах, где бота нет."),
     Section("persona", "🎭 Персона", "Роль и стиль бота в системных промптах."),
+    Section("new_groups", "🔐 Новые группы", "Что делать, когда бота добавляет в группу не админ."),
     Section("threads", "🧵 Треды", "Диалоги с ботом в темах личного чата: доступ, история и лимиты.",
             primary="threads_access"),
     Section("data", "🗄️ Данные", "Сбор и хранение сообщений."),
@@ -343,6 +344,16 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_persona(v),
         help="Характер и стиль бота. Формат и длина ответов не меняются.",
         per_group=True, per_thread=True,
+    ),
+    # --- New groups ---
+    SettingSpec(
+        key="group_approval_required", label="Разрешение админа", section="new_groups",
+        kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "group_approval_required")),
+        setter=_set_attr("config", "group_approval_required"),
+        help="Если бота добавил не админ, бот молчит и не собирает сообщения, пока админ "
+             "не разрешит группу кнопкой в личке или не включит её в «Группах». "
+             "Выключено — бот сразу работает, админу приходит уведомление.",
     ),
     # --- Threads ---
     SettingSpec(

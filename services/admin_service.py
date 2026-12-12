@@ -158,21 +158,27 @@ class AdminService:
         """Total number of stored messages (cheap, for summaries)."""
         return await self.message_repository.count()
     
-    async def add_or_update_group(self, chat_id: int, title: str) -> None:
+    async def add_or_update_group(self, chat_id: int, title: str, enabled: Optional[bool] = None) -> None:
         """
         Add or update group information.
         
         Args:
             chat_id: Telegram chat ID
             title: Group title
+            enabled: New on/off state; None keeps the state of a known group
+                (a title change must not switch a disabled group back on)
+                and enables a new one
         """
         try:
             from database.models import GroupModel
             
+            if enabled is None:
+                existing = await self.group_repository.get(chat_id)
+                enabled = existing.is_enabled if existing is not None else True
             group = GroupModel(
                 chat_id=chat_id,
                 title=title,
-                is_enabled=True,
+                is_enabled=enabled,
                 added_at=datetime.now()
             )
             await self.group_repository.add_or_update(group)
@@ -191,11 +197,34 @@ class AdminService:
         """
         try:
             await self.group_repository.set_enabled(chat_id, enabled)
+            if enabled:
+                # Switching the bot on is the approval of a waiting group
+                await self.group_repository.remove_request(chat_id)
             status = "enabled" if enabled else "disabled"
             logger.info(f"Group {chat_id} {status}")
         except Exception as e:
             logger.error(f"Failed to toggle group: {e}", exc_info=True)
             raise
+
+    async def request_group_approval(self, chat_id: int, title: str, requested_by: Optional[int]) -> None:
+        """Register a group added by someone else: switched off until the admin approves it."""
+        await self.add_or_update_group(chat_id, title, enabled=False)
+        await self.group_repository.add_request(chat_id, requested_by)
+        logger.info(f"Group {chat_id} waits for approval")
+
+    async def is_group_pending(self, chat_id: int) -> bool:
+        try:
+            return await self.group_repository.is_pending(chat_id)
+        except Exception as e:
+            logger.error(f"Failed to check group request: {e}", exc_info=True)
+            return False
+
+    async def pending_group_ids(self) -> set:
+        try:
+            return await self.group_repository.pending_ids()
+        except Exception as e:
+            logger.error(f"Failed to read group requests: {e}", exc_info=True)
+            return set()
     
     async def is_group_enabled(self, chat_id: int) -> bool:
         """

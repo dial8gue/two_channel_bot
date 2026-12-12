@@ -582,16 +582,31 @@ async def on_analyze_back(callback: CallbackQuery, button: Button, manager: Dial
 async def groups_getter(dialog_manager: DialogManager, admin_service, **_):
     lang = panel_lang(dialog_manager)
     groups = await admin_service.get_all_groups()
+    pending = await _pending_groups(admin_service)
+
+    def icon(group) -> str:
+        if group.chat_id in pending:
+            return "⏳"
+        return "✅" if group.is_enabled else "⛔"
+
     items = [
-        {"id": str(group.chat_id), "text": short(f"{'✅' if group.is_enabled else '⛔'} {group.title}")}
+        {"id": str(group.chat_id), "text": short(f"{icon(group)} {group.title}")}
         for group in groups
     ]
     if groups:
         text = tr("👥 <b>Группы</b> ({count})\n\n✅ — бот работает, ⛔ — выключен.", lang,
                   count=len(groups))
+        if pending:
+            text += "\n" + tr("⏳ — ждёт вашего разрешения: бота добавил кто-то другой.", lang)
     else:
         text = tr("👥 <b>Группы</b>\n\nНет зарегистрированных групп.", lang)
     return {"text": text + _pop_flash(dialog_manager), "groups": items}
+
+
+async def _pending_groups(admin_service) -> set:
+    pending = await admin_service.pending_group_ids()
+    # Test doubles return mocks
+    return pending if isinstance(pending, set) else set()
 
 
 async def on_group_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
@@ -612,7 +627,11 @@ async def group_getter(dialog_manager: DialogManager, admin_service, message_ser
     chats = await message_service.get_available_chats()
     count = next((c["message_count"] for c in chats if c["chat_id"] == chat_id), 0)
     added = group.added_at.strftime("%d.%m.%Y") if group.added_at else "—"
-    status = tr("✅ работает", lang) if group.is_enabled else tr("⛔ выключен", lang)
+    is_pending = chat_id in await _pending_groups(admin_service)
+    if is_pending:
+        status = tr("⏳ ждёт вашего разрешения", lang)
+    else:
+        status = tr("✅ работает", lang) if group.is_enabled else tr("⛔ выключен", lang)
     own = len(settings_service.overridden_keys(chat_id))
     text = f"👥 <b>{esc(group.title)}</b>\n\n" + tr(
         "ID: <code>{chat_id}</code>\n"
@@ -627,7 +646,8 @@ async def group_getter(dialog_manager: DialogManager, admin_service, message_ser
     return {
         "text": text,
         "found": True,
-        "toggle_text": tr("⏸ Выключить бота", lang) if group.is_enabled else tr("▶️ Включить бота", lang),
+        "toggle_text": tr("✅ Разрешить группу", lang) if is_pending
+        else tr("⏸ Выключить бота", lang) if group.is_enabled else tr("▶️ Включить бота", lang),
         "toggle_style": "danger" if group.is_enabled else "success",
         "title": group.title,
     }

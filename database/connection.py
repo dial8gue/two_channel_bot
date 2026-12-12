@@ -135,6 +135,15 @@ class DatabaseConnection:
                 )
             """)
 
+            # Groups waiting for the admin's approval (the bot was added by someone else)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS group_requests (
+                    chat_id INTEGER PRIMARY KEY,
+                    requested_by INTEGER,
+                    requested_at DATETIME NOT NULL
+                )
+            """)
+
             # Threads: topics of private chats with the bot, each one is a dialog
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS threads (
