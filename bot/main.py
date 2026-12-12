@@ -9,6 +9,7 @@ import sys
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.enums import ParseMode
 from aiogram.types import MenuButtonWebApp, WebAppInfo
 from aiogram_dialog import DIALOG_EVENT_NAME
@@ -42,6 +43,7 @@ from utils.debounce_manager import DebounceManager
 from bot.commands import set_admin_commands, set_all_commands
 from utils.i18n import UI_LANGUAGE_KEY, resolve_lang, tr, ui_language_setting
 from bot.panel import create_panel_router
+from bot.panel.storage import SharedTopicStorage
 from bot.routers.migration_router import router as migration_router
 from bot.routers.private_chat_router import router as private_chat_router
 from bot.routers.message_router import router as message_router
@@ -230,7 +232,8 @@ async def main() -> None:
         openai_client.bot_user_id = bot.id
         people_service.excluded_user_ids.add(bot.id)
         
-        dp = Dispatcher()
+        # The admin panel is one per private chat, not one per topic
+        dp = Dispatcher(storage=SharedTopicStorage(MemoryStorage()))
         
         logger.info("Registering middleware...")
         collection_middleware = CollectionMiddleware(config)

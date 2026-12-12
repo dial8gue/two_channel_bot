@@ -389,12 +389,13 @@ class TestPrivateUsers:
 # Panel                                                                  #
 # ---------------------------------------------------------------------- #
 
-def _photo_message(message_id: int, media_group_id=None, caption=None) -> Message:
+def _photo_message(message_id: int, media_group_id=None, caption=None, thread_id=None) -> Message:
     return Message(
         message_id=message_id, date=datetime.now(), chat=Chat(id=ADMIN, type="private"),
         from_user=User(id=ADMIN, is_bot=False, first_name="Admin"),
         photo=[PhotoSize(file_id=f"f{message_id}", file_unique_id=f"u{message_id}", width=1, height=1)],
         media_group_id=media_group_id, caption=caption,
+        message_thread_id=thread_id, is_topic_message=True if thread_id else None,
     )
 
 
@@ -467,6 +468,20 @@ class TestPanel:
         card = (await panel.service.history())[0]
         broadcast = await panel.service.broadcasts.get(card["id"])
         assert broadcast.source_message_ids == [60, 61] and broadcast.content_type == "album"
+
+    async def test_announcement_in_a_new_topic(self, panel):
+        # Topics are on: the client puts a message typed in the main input into a new topic
+        message = await open_panel(panel)
+        message = await click_on(panel, message, "📢 Рассылка")
+        message = await click_on(panel, message, "👥 Все группы (1)")
+        message = await self._feed(panel, _photo_message(70, caption="Из темы", thread_id=70))
+        assert "Проверь рассылку" in message.text and "Из темы" in message.text
+        assert panel.passed == []
+        message = await click_on(panel, message, "🚀 Отправить (1)")
+        assert "Рассылка запущена" in message.text
+        await panel.service.wait()
+        broadcast = await panel.service.broadcasts.get((await panel.service.history())[0]["id"])
+        assert broadcast.source_message_ids == [70]
 
     async def test_commands_and_service_messages_are_not_announcements(self, panel):
         message = await open_panel(panel)

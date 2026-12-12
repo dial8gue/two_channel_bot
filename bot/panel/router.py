@@ -11,7 +11,10 @@ from aiogram_dialog.api.exceptions import OutdatedIntent, UnknownIntent
 from aiogram_dialog.api.internal import CONTEXT_KEY
 
 from bot.filters.admin_filter import IsAdminFilter
+from aiogram.fsm.storage.memory import SimpleEventIsolation
+
 from bot.panel.states import INPUT_STATES, Panel
+from bot.panel.storage import SharedTopicIsolation
 from bot.panel.windows import SCOPE_KEY, create_panel_dialog
 from config.settings import Config
 from services.settings_service import SETTINGS_BY_KEY
@@ -133,5 +136,9 @@ def create_panel_router(config: Config, message_manager=None) -> Router:
     dialog = create_panel_dialog()
     dialog.message.filter(PanelInputFilter())
     router.include_router(dialog)
-    setup_dialogs(router, message_manager=message_manager)
+    # Same keys as SharedTopicStorage (bot/main.py): one panel for all topics
+    setup_dialogs(
+        router, message_manager=message_manager,
+        events_isolation=SharedTopicIsolation(SimpleEventIsolation()),
+    )
     return router

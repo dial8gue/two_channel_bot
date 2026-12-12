@@ -15,6 +15,7 @@ from aiogram_dialog.test_tools.memory_storage import JsonMemoryStorage
 
 from bot.panel import create_panel_router
 from bot.panel import windows
+from bot.panel.storage import SharedTopicStorage
 from database.models import GroupModel
 from openai_client.prompts import DEFAULT_PERSONA
 from tests.unit.test_people_service import FakeRepos
@@ -81,7 +82,8 @@ def env():
     )
 
     mm = MockMessageManager()
-    dp = Dispatcher(storage=JsonMemoryStorage())
+    # Same storage wrapper as bot/main.py: one panel for all topics of the chat
+    dp = Dispatcher(storage=SharedTopicStorage(JsonMemoryStorage()))
     dp.include_router(create_panel_router(config, message_manager=mm))
 
     # Records messages that passed through the panel (like the ask router would)
