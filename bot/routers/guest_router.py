@@ -244,6 +244,20 @@ def create_guest_router(config: Config) -> Router:
                 )
                 return
 
+            # Plugins may answer the query themselves (e.g. "/wiki"). They come
+            # before the debounce: a plugin has its own anti-spam and does not
+            # use up the limit of questions to the model.
+            if plugin_guest_handlers:
+                plugin_text = _strip_bot_mention(
+                    (message.text or message.caption or "").strip(), await _get_bot_username(bot),
+                )
+                for handler in plugin_guest_handlers if plugin_text else ():
+                    try:
+                        if await handler(message, plugin_text, settings_service):
+                            return
+                    except Exception as e:
+                        logger.error(f"Guest: plugin handler failed: {e}", exc_info=True)
+
             # 2) Per-user debounce. Admin bypasses it for parity with /ask:
             # operator should be able to test the bot without hitting their
             # own rate limit.
@@ -288,14 +302,6 @@ def create_guest_router(config: Config) -> Router:
                     extra={"user_id": user_id},
                 )
                 return
-
-            # Plugins may answer the query themselves (e.g. "/wiki")
-            for handler in plugin_guest_handlers or ():
-                try:
-                    if await handler(message, question, settings_service):
-                        return
-                except Exception as e:
-                    logger.error(f"Guest: plugin handler failed: {e}", exc_info=True)
 
             # 4) Optional image description (vision).
             #    Works for photos in the current message *and* in the

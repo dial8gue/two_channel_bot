@@ -68,8 +68,9 @@ class PluginContext:
     def on_guest(self, handler: GuestHandler) -> None:
         """
         Offer ``handler`` every Guest Mode query before the bot answers it with
-        the model. Runs after the Guest Mode switch and anti-spam checks; return
-        False to let the query go on.
+        the model. Runs after the Guest Mode switch but before the general guest
+        anti-spam, so the plugin limits its own queries; return False to let
+        the query go on.
         """
         self.guest_handlers.append(handler)
 

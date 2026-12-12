@@ -6,11 +6,12 @@ When the plugin is off in a chat its filters do not match, so the update
 goes on to the other routers as if the plugin were not installed.
 """
 import logging
+import math
 import re
 import time
 import uuid
 from html import escape
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from aiogram import F, Router
 from aiogram.enums import ChatAction, ChatType, ParseMode
@@ -29,7 +30,8 @@ from aiogram.types import (
 
 from plugins.base import PluginContext, PluginStorage
 from plugins.wikipedia import (
-    DEFAULT_LANGUAGE, GROUP_KEY, GUEST_KEY, LANGUAGE_KEY, LANGUAGE_NAMES, LANGUAGES, PRIVATE_KEY,
+    DEFAULT_LANGUAGE, GROUP_COOLDOWN_KEY, GROUP_KEY, GUEST_COOLDOWN_KEY, GUEST_KEY, LANGUAGE_KEY,
+    LANGUAGE_NAMES, LANGUAGES, MAX_COOLDOWN_SECONDS, PRIVATE_COOLDOWN_KEY, PRIVATE_KEY,
 )
 from plugins.wikipedia.service import WikipediaArticle, WikipediaService
 
@@ -41,9 +43,9 @@ CALLBACK_LANGUAGES = "wiki:langs"
 CALLBACK_LANGUAGE = "wiki:lang:"
 LANGUAGE_STORAGE_KEY = "language"
 GROUP_TYPES = (ChatType.GROUP, ChatType.SUPERGROUP)
-# Pause between "More" presses in one group, so a button cannot flood the chat
-GROUP_COOLDOWN_SECONDS = 3
 MAX_EXTRACT_LENGTH = 3000
+# Forget anti-spam marks once there are this many (old ones have expired anyway)
+MAX_COOLDOWN_ENTRIES = 10_000
 
 TEXT_FETCH_ERROR = "❌ Не удалось получить статью, попробуй позже."
 TEXT_RATE_LIMITED = "⏳ Википедия просит подождать: попробуй через {seconds} сек."
@@ -54,7 +56,7 @@ TEXT_GROUP_LANGUAGE = (
     "Язык статей в группе задаёт администратор бота. "
     "Статья на другом языке: /wiki и код языка, например /wiki en."
 )
-TEXT_COOLDOWN = "⏳ Подожди пару секунд"
+TEXT_COOLDOWN = "⏳ Подожди {seconds} сек."
 TEXT_GUEST_LANGUAGE = (
     "Язык статей выбирается в личном чате с ботом: /wiki_lang. "
     "Статья на другом языке: /wiki и код языка, например /wiki en."
@@ -162,14 +164,44 @@ async def _answer_guest(message: Message, text: str, html: bool = False,
     ))
 
 
+class Cooldowns:
+    """In-memory anti-spam: one article per key (chat or user) in N seconds."""
+
+    def __init__(self):
+        self._last: Dict[Tuple[str, int], float] = {}
+
+    def hit(self, key: Tuple[str, int], seconds: Any) -> int:
+        """Seconds left to wait (nothing recorded), or 0 after recording this article."""
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or seconds <= 0:
+            return 0
+        now = time.monotonic()
+        last = self._last.get(key)
+        if last is not None and now - last < seconds:
+            return max(1, math.ceil(seconds - (now - last)))
+        if len(self._last) >= MAX_COOLDOWN_ENTRIES:
+            self._last = {k: v for k, v in self._last.items() if now - v < MAX_COOLDOWN_SECONDS}
+        self._last[key] = now
+        return 0
+
+
 class WikipediaHandlers:
     """Handler logic, kept apart from the router to be testable."""
 
-    def __init__(self, service: WikipediaService, storage: PluginStorage):
+    def __init__(self, service: WikipediaService, storage: PluginStorage,
+                 admin_id: Optional[int] = None):
         self.service = service
         self.storage = storage
-        # chat id -> time of the last "More" in a group
-        self._last_more: Dict[int, float] = {}
+        self.admin_id = admin_id
+        self.cooldowns = Cooldowns()
+
+    def _wait(self, chat: Chat, user: Optional[User], settings_service) -> int:
+        """Anti-spam of a chat article: per group, or per user in a private chat."""
+        if chat.type in GROUP_TYPES:
+            return self.cooldowns.hit(("group", chat.id),
+                                      settings_service.get(GROUP_COOLDOWN_KEY, chat.id))
+        if user is None or user.id == self.admin_id:
+            return 0
+        return self.cooldowns.hit(("private", user.id), settings_service.get(PRIVATE_COOLDOWN_KEY))
 
     async def send_article(self, message: Message, language: str, fixed: bool = False) -> None:
         """
@@ -210,6 +242,11 @@ class WikipediaHandlers:
                     TEXT_UNKNOWN_LANGUAGE.format(codes=", ".join(LANGUAGE_NAMES)), parse_mode=None,
                 )
                 return
+        seconds = self._wait(message.chat, message.from_user, settings_service)
+        if seconds:
+            await message.answer(TEXT_COOLDOWN.format(seconds=seconds), parse_mode=None)
+            return
+        if argument:
             await self.send_article(message, argument, fixed=True)
             return
         language = await chat_language(message.chat, message.from_user, settings_service, self.storage)
@@ -254,6 +291,12 @@ class WikipediaHandlers:
             await _answer_guest(message, TEXT_UNKNOWN_LANGUAGE.format(codes=", ".join(LANGUAGE_NAMES)))
             return True
         user = message.from_user or message.guest_bot_caller_user
+        # Replaces the general guest anti-spam, which plugins' queries skip
+        if user is not None and user.id != self.admin_id:
+            seconds = self.cooldowns.hit(("guest", user.id), settings_service.get(GUEST_COOLDOWN_KEY))
+            if seconds:
+                await _answer_guest(message, TEXT_COOLDOWN.format(seconds=seconds))
+                return True
         if argument:
             language = argument
         elif user is not None:
@@ -292,11 +335,10 @@ class WikipediaHandlers:
             if admin_service is not None and await admin_service.is_group_enabled(chat.id) is False:
                 await callback.answer()
                 return
-            now = time.monotonic()
-            if now - self._last_more.get(chat.id, float("-inf")) < GROUP_COOLDOWN_SECONDS:
-                await callback.answer(TEXT_COOLDOWN)
-                return
-            self._last_more[chat.id] = now
+        seconds = self._wait(chat, callback.from_user, settings_service)
+        if seconds:
+            await callback.answer(TEXT_COOLDOWN.format(seconds=seconds))
+            return
         await callback.answer()
         _, fixed_language = parse_more(callback.data)
         if fixed_language:
@@ -344,7 +386,8 @@ class WikipediaHandlers:
 def create_wikipedia_router(context: PluginContext) -> Router:
     service = WikipediaService()
     context.on_shutdown(service.close)
-    handlers = WikipediaHandlers(service, context.storage)
+    handlers = WikipediaHandlers(service, context.storage,
+                                 admin_id=getattr(context.config, "admin_id", None))
     context.on_guest(handlers.guest)
     router = Router(name="plugin_wikipedia")
 

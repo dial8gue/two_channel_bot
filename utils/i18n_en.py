@@ -972,4 +972,10 @@ EN = {
     '🧩 Плагины': '🧩 Plugins',
     '«@бот /wiki» в чатах, где бота нет. Работает, только если включён Guest Mode. Язык — выбранный в личке через /wiki_lang, или разовый: /wiki en. Статья приходит без кнопок.': '“@bot /wiki” in chats without the bot. Works only while Guest Mode is on. The language is the one picked in the private chat with /wiki_lang, or a one-off: /wiki en. The article comes without buttons.',
     'В Guest Mode': 'In Guest Mode',
+    'Антиспам в Guest Mode': 'Anti-spam in Guest Mode',
+    'Антиспам в группах': 'Anti-spam in groups',
+    'Антиспам в личке': 'Anti-spam in private chats',
+    'Не чаще одной статьи за столько секунд на всю группу: и /wiki, и кнопка «Ещё». Действует на всех, включая админа. 0 — без паузы.': 'At most one article per this many seconds for the whole group: both /wiki and the “More” button. Applies to everyone, the admin included. 0 — no pause.',
+    'Пауза между статьями для одного пользователя в Guest Mode. Заменяет общий антиспам Guest Mode: статьи не расходуют лимит вопросов к модели. На админа не действует. 0 — без паузы.': 'Pause between articles for one user in Guest Mode. Replaces the general Guest Mode anti-spam: articles do not use up the limit of questions to the model. Does not apply to the admin. 0 — no pause.',
+    'Пауза между статьями для одного пользователя в личке. На админа не действует. 0 — без паузы.': 'Pause between articles for one user in private chats. Does not apply to the admin. 0 — no pause.',
 }

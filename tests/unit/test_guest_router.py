@@ -1109,15 +1109,19 @@ async def test_plugin_handler_answers_instead_of_the_model():
     settings_service = MagicMock()
     taken = AsyncMock(return_value=True)
 
+    debounce_manager = _make_debounce_manager(can_execute=False, remaining=30)
     await handler(
         message=message, bot=_make_bot(username="mybot"), openai_client=openai_client,
-        admin_service=_make_admin_service(), debounce_manager=_make_debounce_manager(),
+        admin_service=_make_admin_service(), debounce_manager=debounce_manager,
         config=_make_config(), settings_service=settings_service,
         plugin_guest_handlers=[taken],
     )
 
     taken.assert_awaited_once_with(message, "/wiki en", settings_service)
     openai_client.answer_question_simple.assert_not_awaited()
+    # Plugins limit their own queries: the general guest debounce is not used up
+    debounce_manager.can_execute.assert_not_awaited()
+    debounce_manager.mark_executed.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,10 @@ from database.connection import DatabaseConnection
 from database.plugin_repository import PluginDataRepository
 from plugins import PLUGINS, validate
 from plugins.base import Plugin, PluginContext, PluginStorage, plugin_setting
-from plugins.wikipedia import GROUP_KEY, GUEST_KEY, LANGUAGE_KEY, PRIVATE_KEY
+from plugins.wikipedia import (
+    GROUP_COOLDOWN_KEY, GROUP_KEY, GUEST_COOLDOWN_KEY, GUEST_KEY, LANGUAGE_KEY,
+    PRIVATE_COOLDOWN_KEY, PRIVATE_KEY,
+)
 from plugins.wikipedia import router as wiki
 from plugins.wikipedia.service import WikipediaArticle, WikipediaService
 from services.settings_service import (
@@ -394,7 +397,7 @@ class TestWikipediaHandlers:
         callback = _callback(wiki.CALLBACK_MORE, message)
         await handlers.more(callback, settings, admin_service)
         assert service.get_random_article.await_count == 1
-        callback.answer.assert_awaited_once_with(wiki.TEXT_COOLDOWN)
+        callback.answer.assert_awaited_once_with(wiki.TEXT_COOLDOWN.format(seconds=3))
 
 
 # ---------------------------------------------------------------------- #
@@ -466,6 +469,7 @@ class TestWikipediaRouting:
         assert passed == ["/wiki"]
 
         await settings.set(PRIVATE_KEY, True)
+        await settings.set(PRIVATE_COOLDOWN_KEY, 0)
         await client.send("/wiki")
         assert passed == ["/wiki"]
         sent = [c for c in bot.calls if isinstance(c, SendMessage)]
@@ -477,7 +481,8 @@ class TestWikipediaRouting:
 
 @pytest.mark.unit
 class TestWikipediaGuest:
-    def _guest_message(self, language_code=None):
+    @staticmethod
+    def _guest_message(language_code=None):
         message = MagicMock(spec=Message)
         message.from_user = _user(language_code)
         message.guest_bot_caller_user = None
@@ -517,6 +522,7 @@ class TestWikipediaGuest:
         handlers, service, repo = _handlers()
         settings = _settings()
         await settings.set(GUEST_KEY, True)
+        await settings.set(GUEST_COOLDOWN_KEY, 0)
         message = self._guest_message("en")
         await handlers.guest(message, "/wiki@mybot JA", settings)
         service.get_random_article.assert_awaited_once_with("ja")
@@ -609,3 +615,71 @@ class TestWikipediaRateLimit:
         message = _message()
         await handlers.wiki(message, _settings())
         assert message.answer.await_args.args[0] == wiki.TEXT_RATE_LIMITED.format(seconds=25)
+
+@pytest.mark.unit
+class TestWikipediaCooldowns:
+    def test_cooldowns_hit(self, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(wiki.time, "monotonic", lambda: now[0])
+        cooldowns = wiki.Cooldowns()
+        assert cooldowns.hit(("p", 1), 10) == 0
+        now[0] += 4
+        assert cooldowns.hit(("p", 1), 10) == 6
+        # Other keys and a zero limit are independent
+        assert cooldowns.hit(("p", 2), 10) == 0
+        assert cooldowns.hit(("p", 1), 0) == 0
+        now[0] += 6
+        assert cooldowns.hit(("p", 1), 10) == 0
+
+    async def test_private_per_user_and_admin_is_exempt(self):
+        handlers, service, _ = _handlers()
+        handlers.admin_id = 999
+        settings = _settings()
+        await settings.set(PRIVATE_COOLDOWN_KEY, 30)
+        message = _message()
+        await handlers.wiki(message, settings)
+        await handlers.wiki(message, settings)
+        assert service.get_random_article.await_count == 1
+        assert message.answer.await_args.args[0].startswith("⏳ Подожди")
+
+        admin = _message(user=User(id=999, is_bot=False, first_name="Admin"))
+        await handlers.wiki(admin, settings)
+        await handlers.wiki(admin, settings)
+        assert service.get_random_article.await_count == 3
+
+    async def test_group_limit_is_per_chat_and_per_group_setting(self):
+        handlers, service, _ = _handlers()
+        settings = _settings()
+        await settings.set(GROUP_COOLDOWN_KEY, 0, chat_id=OTHER_GROUP)
+        group = _message(chat=_chat(GROUP, "supergroup"))
+        await handlers.wiki(group, settings)
+        # Another member of the same group waits too
+        other_member = _message(chat=_chat(GROUP, "supergroup"),
+                                user=User(id=777, is_bot=False, first_name="Bob"))
+        await handlers.wiki(other_member, settings)
+        assert service.get_random_article.await_count == 1
+        # A group with the limit off
+        free = _message(chat=_chat(OTHER_GROUP, "supergroup"))
+        await handlers.wiki(free, settings)
+        await handlers.wiki(free, settings)
+        assert service.get_random_article.await_count == 3
+
+    async def test_guest_limit(self):
+        handlers, service, _ = _handlers()
+        settings = _settings()
+        await settings.set(GUEST_KEY, True)
+        message = TestWikipediaGuest._guest_message(None)
+        assert await handlers.guest(message, "/wiki", settings) is True
+        assert await handlers.guest(message, "/wiki", settings) is True
+        assert service.get_random_article.await_count == 1
+        content = message.answer_guest_query.await_args.kwargs["result"].input_message_content
+        assert content.message_text.startswith("⏳ Подожди")
+        await settings.set(GUEST_COOLDOWN_KEY, 0)
+        await handlers.guest(message, "/wiki", settings)
+        assert service.get_random_article.await_count == 2
+
+    def test_defaults(self):
+        settings = _settings()
+        assert settings.get(PRIVATE_COOLDOWN_KEY) == 3
+        assert settings.get(GROUP_COOLDOWN_KEY, GROUP) == 3
+        assert settings.get(GUEST_COOLDOWN_KEY) == 10
