@@ -385,14 +385,17 @@ async def handle_thread_message(
 
 
 async def ensure_topics_mode(bot: Bot) -> None:
-    """Turn on topics in private chats (users may create and delete them, sidebar list)."""
+    """
+    Turn on topics in private chats (users may create and delete them).
+
+    The sidebar (has_topic_sidebar) is only a look of the topic list: it is
+    left as set in BotFather.
+    """
     try:
         me = await bot.get_me()
-        if me.has_topics_enabled and me.allows_users_to_create_topics and getattr(me, "has_topic_sidebar", True):
+        if me.has_topics_enabled and me.allows_users_to_create_topics:
             return
-        await bot.set_my_settings(
-            has_topics_enabled=True, allows_users_to_create_topics=True, has_topic_sidebar=True,
-        )
+        await bot.set_my_settings(has_topics_enabled=True, allows_users_to_create_topics=True)
         logger.info("Topics in private chats enabled for the bot")
     except Exception as e:
         logger.warning(f"Could not enable topics in private chats: {e}")

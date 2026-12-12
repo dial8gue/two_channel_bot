@@ -652,3 +652,24 @@ class TestThreadsApi:
     async def test_admin_only(self, threads_api):
         response = await threads_api.client.get("/api/threads", headers=auth(user_id=USER))
         assert response.status == 403
+
+
+@pytest.mark.unit
+class TestTopicsMode:
+    async def test_sidebar_is_left_as_set_in_botfather(self):
+        bot = MagicMock()
+        bot.get_me = AsyncMock(return_value=SimpleNamespace(
+            has_topics_enabled=True, allows_users_to_create_topics=True, has_topic_sidebar=False,
+        ))
+        bot.set_my_settings = AsyncMock()
+        await tr_mod.ensure_topics_mode(bot)
+        bot.set_my_settings.assert_not_awaited()
+
+    async def test_topics_are_turned_on_without_touching_sidebar(self):
+        bot = MagicMock()
+        bot.get_me = AsyncMock(return_value=SimpleNamespace(
+            has_topics_enabled=False, allows_users_to_create_topics=True, has_topic_sidebar=False,
+        ))
+        bot.set_my_settings = AsyncMock()
+        await tr_mod.ensure_topics_mode(bot)
+        bot.set_my_settings.assert_awaited_once_with(has_topics_enabled=True, allows_users_to_create_topics=True)
