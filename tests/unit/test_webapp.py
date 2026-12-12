@@ -91,7 +91,7 @@ async def app_env(monkeypatch):
     monkeypatch.setattr(server, "start_analysis_in_background", started)
 
     app = server.create_webapp({
-        "bot": MagicMock(), "bot_token": BOT_TOKEN, "config": targets.config,
+        "bot": MagicMock(me=AsyncMock(return_value=SimpleNamespace(username="test_bot"))), "bot_token": BOT_TOKEN, "config": targets.config,
         "settings_service": settings, "admin_service": admin_service,
         "message_service": message_service, "analysis_service": AsyncMock(),
         "people_service": people.service(),
@@ -122,7 +122,11 @@ class TestApi:
         assert (await app_env.client.get("/api/state")).status == 401
         stranger = await app_env.client.get("/api/state", headers=auth(user_id=2))
         assert stranger.status == 403
-        assert (await stranger.json())["error"] == "Эта панель доступна только администратору бота."
+        body = await stranger.json()
+        assert body["error"] == "Эта панель доступна только администратору бота."
+        # The stub offers a button to the chat with the bot
+        assert body["bot_username"] == "test_bot"
+        assert body["chat_button"] == "Открыть чат с ботом"
         bad = {"Authorization": "tma " + make_init_data(tamper=True)}
         assert (await app_env.client.post("/api/settings/max_tokens", json={"value": 1}, headers=bad)).status == 401
         assert app_env.targets.openai_client.get_max_tokens() == 4000

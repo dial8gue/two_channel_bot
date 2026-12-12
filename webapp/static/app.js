@@ -124,7 +124,10 @@ async function api(path, body) {
   let data = null;
   try { data = await response.json(); } catch (e) { /* empty body */ }
   if (!response.ok) {
-    throw new Error((data && data.error) || t("Ошибка {status}", { status: response.status }));
+    const error = new Error((data && data.error) || t("Ошибка {status}", { status: response.status }));
+    error.status = response.status;
+    error.data = data;
+    throw error;
   }
   return data;
 }
@@ -1073,8 +1076,24 @@ async function init() {
       await resetStack(homeScreen);
     }
   } catch (error) {
-    view.replaceChildren(h("div", { class: "empty" }, "❌ " + error.message));
+    view.replaceChildren(h("div", { class: "empty" }, "❌ " + error.message, openChatButton(error)));
   }
+}
+
+/** For non-admins (403): a button that opens the chat with the bot and closes the app. */
+function openChatButton(error) {
+  const data = error && error.status === 403 ? error.data : null;
+  const username = data && data.bot_username;
+  if (!username || !/^\w+$/.test(username)) return null;
+  return h("button", {
+    class: "open-chat",
+    type: "button",
+    onclick: () => {
+      tg.openTelegramLink("https://t.me/" + username);
+      // Since Bot API 7.0 openTelegramLink keeps the app open; give the link a moment first
+      setTimeout(() => tg.close(), 100);
+    },
+  }, data.chat_button || username);
 }
 
 init();

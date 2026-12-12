@@ -61,6 +61,17 @@ def _bad_request(request: web.Request, text: str) -> web.HTTPBadRequest:
     )
 
 
+async def _bot_username(deps: Dict[str, Any]) -> Optional[str]:
+    """Username of the bot (aiogram caches get_me), None if unknown."""
+    try:
+        me = await deps["bot"].me()
+    except Exception as e:
+        logger.debug(f"Mini App: bot username unavailable: {e}")
+        return None
+    username = getattr(me, "username", None)
+    return username if isinstance(username, str) and username else None
+
+
 @web.middleware
 async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
     """Check initData for API calls; static files are public."""
@@ -76,7 +87,13 @@ async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamR
         if e.status == 403:
             # Anyone can open the Mini App from the bot profile: explain instead of a raw error
             lang = lang_for(deps.get("settings_service"), e.user)
-            return _error(tr("Эта панель доступна только администратору бота.", lang), status=403)
+            body = {"error": tr("Эта панель доступна только администратору бота.", lang)}
+            username = await _bot_username(deps)
+            if username:
+                # The stub offers a button that closes the app and opens the bot chat
+                body["bot_username"] = username
+                body["chat_button"] = tr("Открыть чат с ботом", lang)
+            return web.json_response(body, status=403)
         return _error(str(e), status=e.status)
     request["user_id"] = data.user.id
     request["lang"] = lang_for(deps.get("settings_service"), data.user)

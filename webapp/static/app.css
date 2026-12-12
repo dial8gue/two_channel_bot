@@ -346,6 +346,20 @@ body.android .search input { border-radius: 22px; height: 40px; padding: 0 16px;
 /* ------------------------------------------------------------ misc */
 
 .empty { padding: 40px 24px; color: var(--hint); text-align: center; }
+.open-chat {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  margin: 20px auto 0;
+  padding: 12px 16px;
+  border: none;
+  border-radius: 10px;
+  background: var(--button);
+  color: var(--button-text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
 
 .toast {
   position: fixed;
