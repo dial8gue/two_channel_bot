@@ -2,27 +2,15 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title data-i18n="Админка бота">Админка бота</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="static/app.css">
+  <link rel="stylesheet" href="static/app.css?v=tgui">
 </head>
 <body>
-  <header class="top">
-    <div class="title" data-i18n="Админка">Админка</div>
-    <div class="summary" id="summary" data-i18n="Загрузка…">Загрузка…</div>
-  </header>
-  <nav class="tabs" id="tabs">
-    <button data-tab="settings" class="active" data-i18n="⚙️ Настройки">⚙️ Настройки</button>
-    <button data-tab="persona" data-i18n="🎭 Персона">🎭 Персона</button>
-    <button data-tab="groups" data-i18n="👥 Группы">👥 Группы</button>
-    <button data-tab="analyze" data-i18n="📊 Анализ">📊 Анализ</button>
-    <button data-tab="people" data-i18n="🏷 Люди">🏷 Люди</button>
-    <button data-tab="stats" data-i18n="📈 Статистика">📈 Статистика</button>
-  </nav>
-  <main id="view"></main>
+  <main id="view"><div class="empty" data-i18n="Загрузка…">Загрузка…</div></main>
   <div class="toast" id="toast" hidden></div>
-  <script src="static/app.js?v=i18n"></script>
+  <script src="static/app.js?v=tgui"></script>
 </body>
 </html>

@@ -191,7 +191,7 @@ class TestCompleteness:
         # Guards the collectors themselves: an empty list would pass everything
         assert len(python_sources("bot/panel/windows.py")[0]) > 50
         assert len(js_sources()) > 50
-        assert len(html_sources()) >= 8
+        assert len(html_sources()) >= 2
         assert len(registry_sources()) > 30
 
     def test_every_source_string_is_translated(self):

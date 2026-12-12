@@ -462,7 +462,6 @@ EN = {
     # ------------------------------------------------------------------ #
     "Админка бота": "Bot admin",
     "Загрузка…": "Loading…",
-    "⚙️ Настройки": "⚙️ Settings",
     "Ошибка {status}": "Error {status}",
     "{model} · сбор {collection} · vision {vision} · web {web} · guest {guest} · {total} сообщ.":
         "{model} · collection {collection} · vision {vision} · web {web} · guest {guest} · {total} msgs",
@@ -475,24 +474,19 @@ EN = {
     "Введи значение": "Enter a value",
     "↩️ Как в глобальных ({value})": "↩️ Same as global ({value})",
     "↩️ Сбросить к .env ({value})": "↩️ Reset to .env ({value})",
-    "Как в глобальных настройках.": "Same as in the global settings.",
     "Сохранить персону группы": "Save the group persona",
     "Сохранить персону": "Save the persona",
     "Вернуть группе глобальную персону?": "Give the group the global persona back?",
     "Вернуть стандартную персону?": "Restore the default persona?",
-    "Сейчас как в глобальных настройках.": "Currently the same as in the global settings.",
-    "(стандартная)": "(default)",
     "Нет зарегистрированных групп.": "No registered groups.",
     "Выключенный бот не собирает сообщения и не отвечает в группе.":
         "A disabled bot neither collects messages nor answers in the group.",
-    " · своих: {count}": " · own: {count}",
     "Выйти из «{title}»? Бот напишет прощание и удалит сообщения группы из базы.":
         "Leave “{title}”? The bot will say goodbye and delete the group's messages from the database.",
     "{count} сообщ. · {chat_id}": "{count} msgs · {chat_id}",
     "Сбросить все настройки «{title}»? Группа снова будет работать по глобальным.":
         "Reset all settings of “{title}”? The group will use the global ones again.",
     "♻️ Сбросить все настройки группы": "♻️ Reset all group settings",
-    "← Все группы": "← All groups",
     "Своих значений: {count}.": "Own values: {count}.",
     "Своих значений пока нет.": "No own values yet.",
     "Все чаты": "All chats",
@@ -512,14 +506,12 @@ EN = {
         "Find a person by name, @username, alias or id and tap them.",
     "Удалить": "Remove",
     "Удалён «{alias}»": "Removed “{alias}”",
-    "Алиасов нет.": "No aliases.",
     "Алиса, Элис, Лиса": "Alice, Ali, Lissy",
     "Добавить": "Add",
     "Введи алиасы через запятую": "Enter aliases separated by commas",
     "Удалить все алиасы {name}?": "Remove all aliases of {name}?",
     "Алиасы удалены": "Aliases removed",
     "последнее {date}": "last {date}",
-    "← Все люди": "← All people",
     "Пол": "Gender",
     "Алиасы": "Aliases",
     "Имена и прозвища, которыми человека называют в чате. Нажми на алиас, чтобы удалить.":
@@ -540,6 +532,16 @@ EN = {
     "🛠 Обслуживание": "🛠 Maintenance",
     "Кеш стикеров хранит описания стикеров и GIF, чтобы не распознавать их повторно.":
         "The sticker cache keeps descriptions of stickers and GIFs so they are not recognized again.",
+    "Настройки": "Settings",
+    "Управление": "Management",
+    "своих: {count}": "own: {count}",
+    "Сейчас: {value}": "Current: {value}",
+    "Сохранить": "Save",
+    "Вернуть": "Restore",
+    "Бот активен в группе": "Bot active in the group",
+    "Покинуть": "Leave",
+    "Сбросить": "Reset",
+    "Очистить": "Clear",
     "Открой админку из Telegram: кнопка «Mini App» в панели /admin.":
         "Open the admin app from Telegram: the “Mini App” button in the /admin panel.",
 }
