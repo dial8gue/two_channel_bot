@@ -139,7 +139,7 @@ class TestPanelNavigation:
 
     async def test_toggle_bool_setting_from_section(self, env):
         message = await open_panel(env)
-        section = await click_on(env, message, "🖼 Vision")
+        section = await click_on(env, message, "🖼️ Vision")
         toggle = next(b for b in all_buttons(section) if "Распознавание" in b.text)
         assert toggle.text.startswith("✅") and toggle.style == "success"
 
@@ -272,7 +272,7 @@ class TestPanelScreens:
 
     async def test_people_list_and_search(self, env):
         message = await open_panel(env)
-        people = await click_on(env, message, "🏷 Люди")
+        people = await click_on(env, message, "🏷️ Люди")
         texts = [b.text for b in all_buttons(people)]
         assert "♀ @kate · Катя" in texts and "· Иван" in texts
         # Most active first
@@ -292,7 +292,7 @@ class TestPanelScreens:
 
     async def test_username_opens_person_and_edit(self, env):
         message = await open_panel(env)
-        await click_on(env, message, "🏷 Люди")
+        await click_on(env, message, "🏷️ Люди")
         env.mm.reset_history()
         await env.client.send("@KATE")
         person = env.mm.last_message()
@@ -320,12 +320,12 @@ class TestPanelScreens:
 
     async def test_open_person_from_list(self, env):
         message = await open_panel(env)
-        people = await click_on(env, message, "🏷 Люди")
+        people = await click_on(env, message, "🏷️ Люди")
         person = await click_on(env, people, "· Иван")
         assert "👤 <b>Иван</b>" in person.text and "Алиасы: нет" in person.text
         assert not any("Удалить все" in b.text for b in all_buttons(person))
         back = await click_on(env, person, "⬅️ К списку")
-        assert "🏷 <b>Люди</b>" in back.text
+        assert "🏷️ <b>Люди</b>" in back.text
 
     async def test_clear_db_needs_confirmation(self, env):
         message = await open_panel(env)

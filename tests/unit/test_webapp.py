@@ -120,7 +120,9 @@ class TestApi:
 
     async def test_api_requires_auth(self, app_env):
         assert (await app_env.client.get("/api/state")).status == 401
-        assert (await app_env.client.get("/api/state", headers=auth(user_id=2))).status == 403
+        stranger = await app_env.client.get("/api/state", headers=auth(user_id=2))
+        assert stranger.status == 403
+        assert (await stranger.json())["error"] == "Эта панель доступна только администратору бота."
         bad = {"Authorization": "tma " + make_init_data(tamper=True)}
         assert (await app_env.client.post("/api/settings/max_tokens", json={"value": 1}, headers=bad)).status == 401
         assert app_env.targets.openai_client.get_max_tokens() == 4000
@@ -135,6 +137,9 @@ class TestApi:
         assert data["summary"]["model"] == "env-model"
         keys = {s["key"] for section in data["sections"] for s in section["settings"]}
         assert {"persona", "openai_api_key", "max_tokens", "web_search_enabled"} <= keys
+        primary = {section["id"]: section["primary"] for section in data["sections"]}
+        assert primary["connection"] == "openai_base_url"
+        assert primary["models"] == "openai_model"
 
     async def test_set_and_reset_setting(self, app_env):
         response = await app_env.client.post("/api/settings/max_tokens", json={"value": "3000"}, headers=auth())

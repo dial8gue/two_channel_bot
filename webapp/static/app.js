@@ -439,7 +439,7 @@ function homeScreen() {
     section({ header: t("Настройки") }, ...state.sections.map((sec) => sectionCell(sec, null))),
     section({ header: t("Управление") },
       navCell(t("👥 Группы"), groupsScreen),
-      navCell(t("🏷 Люди"), peopleScreen),
+      navCell(t("🏷️ Люди"), peopleScreen),
       navCell(t("📊 Анализ"), analyzeScreen),
       navCell(t("📈 Статистика"), statsScreen),
     ),
@@ -453,15 +453,14 @@ function overrideBadge(info) {
   return info.scope === "group" ? t("своё") : t("изменено");
 }
 
-/** Short line with the current values of a section, for its row. */
+/** Value of the main setting of a section, for its row (the rest is inside). */
 function sectionSummary(sec) {
-  if (sec.settings.length === 1 && sec.settings[0].kind === "text") return personaStatus(sec.settings[0]);
+  const main = sec.settings.find((s) => s.key === sec.primary) || sec.settings[0];
+  if (!main) return "";
+  if (main.kind === "text") return personaStatus(main);
   // Names, models and URLs speak for themselves; numbers and switches need a label
   const bare = ["str", "url", "secret", "list"];
-  return sec.settings
-    .map((s) => (bare.includes(s.kind) ? s.display : `${s.label} ${s.display}`))
-    .filter(Boolean)
-    .join(" · ");
+  return bare.includes(main.kind) ? main.display : `${main.label} ${main.display}`;
 }
 
 /** Row of a settings section; chatId set = the section of that group. */
@@ -808,7 +807,7 @@ async function peopleScreen() {
 
   return {
     nodes: [
-      head(plain(t("🏷 Люди ({count})", { count: people.length })),
+      head(plain(t("🏷️ Люди ({count})", { count: people.length })),
         t("Алиасы помогают боту понять, о ком речь, пол — правильно склонять. " +
           "Найди человека по имени, @username, алиасу или id и нажми на него.")),
       h("div", { class: "search" }, search),

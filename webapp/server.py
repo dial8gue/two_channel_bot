@@ -12,7 +12,7 @@ language; GET /api/i18n hands the translation table to the frontend.
 import json
 import logging
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from aiohttp import web
 
@@ -71,6 +71,10 @@ async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamR
         data = authenticate(init_data, deps["bot_token"], deps["config"].admin_id)
     except AuthError as e:
         logger.warning(f"Mini App auth failed: {e}", extra={"path": request.path})
+        if e.status == 403:
+            # Anyone can open the Mini App from the bot profile: explain instead of a raw error
+            lang = lang_for(deps.get("settings_service"), e.user)
+            return _error(tr("Эта панель доступна только администратору бота.", lang), status=403)
         return _error(str(e), status=e.status)
     request["user_id"] = data.user.id
     request["lang"] = lang_for(deps.get("settings_service"), data.user)
@@ -118,6 +122,14 @@ async def get_i18n(request: web.Request) -> web.Response:
     return web.json_response({"lang": lang, "setting": setting, "messages": messages(lang)})
 
 
+def _primary_key(section, specs) -> Optional[str]:
+    """Setting shown in the section row: the declared one if listed, else the first."""
+    keys = [spec.key for spec in specs]
+    if section.primary in keys:
+        return section.primary
+    return keys[0] if keys else None
+
+
 async def get_state(request: web.Request) -> web.Response:
     """Everything the settings screen needs in one request."""
     deps = _deps(request)
@@ -128,6 +140,7 @@ async def get_state(request: web.Request) -> web.Response:
             "id": section.id,
             "title": tr(section.title, lang),
             "description": tr(section.description, lang),
+            "primary": _primary_key(section, section_specs(section.id)),
             "settings": [settings.describe(spec.key, lang=lang) for spec in section_specs(section.id)],
         }
         for section in SECTIONS
@@ -191,6 +204,7 @@ def _group_settings_json(settings, chat_id: int, title: str, lang: str) -> Dict[
                 "id": section.id,
                 "title": tr(section.title, lang),
                 "description": tr(section.description, lang),
+                "primary": _primary_key(section, group_specs(section.id)),
                 "settings": [
                     settings.describe(spec.key, chat_id, lang=lang) for spec in group_specs(section.id)
                 ],

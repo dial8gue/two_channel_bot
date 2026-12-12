@@ -128,7 +128,7 @@ async def main_getter(dialog_manager: DialogManager, settings_service, admin_ser
     text = tr(
         "⚙️ <b>Панель управления</b>\n\n"
         "🧠 Модель: <code>{model}</code>\n"
-        "📥 Сбор сообщений {collection} · 🖼 Vision {vision}\n"
+        "📥 Сбор сообщений {collection} · 🖼️ Vision {vision}\n"
         "🌐 Web Search {web} · 👤 Guest {guest}\n"
         "💬 В базе: {total} сообщ.",
         lang,
@@ -716,7 +716,7 @@ async def people_getter(dialog_manager: DialogManager, people_service, **_):
     everyone = await people_service.directory()
     found = people_service.search(everyone, query)
     text = tr(
-        "🏷 <b>Люди</b> ({count})\n"
+        "🏷️ <b>Люди</b> ({count})\n"
         "Алиасы помогают боту понять, о ком речь, пол — правильно склонять.\n\n"
         "Выбери человека из списка или пришли @username, id, часть имени или алиаса.\n"
         "<i>♀/♂ — пол задан, после точки — алиасы.</i>",
@@ -929,7 +929,7 @@ def create_panel_dialog() -> Dialog:
             ),
             Row(
                 SwitchTo(Tr("👥 Группы"), id="to_groups", state=Panel.groups),
-                SwitchTo(Tr("🏷 Люди"), id="to_people", state=Panel.people),
+                SwitchTo(Tr("🏷️ Люди"), id="to_people", state=Panel.people),
             ),
             WebApp(Tr("🖥 Mini App"), url=Format("{webapp_url}"), id="webapp", when=F["webapp_url"]),
             Button(Tr("✖️ Закрыть"), id="close", on_click=on_close),

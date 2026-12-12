@@ -24,7 +24,7 @@ EN = {
     "📊 Анализ": "📊 Analysis",
     "📈 Статистика": "📈 Statistics",
     "👥 Группы": "👥 Groups",
-    "🏷 Люди": "🏷 People",
+    "🏷️ Люди": "🏷️ People",
     "{hours} ч": "{hours} h",
     "✅ работает": "✅ running",
     "⛔ выключен": "⛔ disabled",
@@ -64,12 +64,12 @@ EN = {
     # ------------------------------------------------------------------ #
     "⚙️ <b>Панель управления</b>\n\n"
     "🧠 Модель: <code>{model}</code>\n"
-    "📥 Сбор сообщений {collection} · 🖼 Vision {vision}\n"
+    "📥 Сбор сообщений {collection} · 🖼️ Vision {vision}\n"
     "🌐 Web Search {web} · 👤 Guest {guest}\n"
     "💬 В базе: {total} сообщ.":
         "⚙️ <b>Control panel</b>\n\n"
         "🧠 Model: <code>{model}</code>\n"
-        "📥 Message collection {collection} · 🖼 Vision {vision}\n"
+        "📥 Message collection {collection} · 🖼️ Vision {vision}\n"
         "🌐 Web Search {web} · 👤 Guest {guest}\n"
         "💬 In the database: {total} msgs",
     "✎ — задано в панели, остальное из .env": "✎ — set in the panel, the rest comes from .env",
@@ -183,11 +183,11 @@ EN = {
     "женский": "female",
     "мужской": "male",
     "не задан": "not set",
-    "🏷 <b>Люди</b> ({count})\n"
+    "🏷️ <b>Люди</b> ({count})\n"
     "Алиасы помогают боту понять, о ком речь, пол — правильно склонять.\n\n"
     "Выбери человека из списка или пришли @username, id, часть имени или алиаса.\n"
     "<i>♀/♂ — пол задан, после точки — алиасы.</i>":
-        "🏷 <b>People</b> ({count})\n"
+        "🏷️ <b>People</b> ({count})\n"
         "Aliases help the bot understand who is meant, gender helps it use the right grammatical forms.\n\n"
         "Pick a person from the list or send @username, id, part of a name or an alias.\n"
         "<i>♀/♂ — gender is set, after the dot — aliases.</i>",
@@ -310,14 +310,14 @@ EN = {
     "API-ключ, endpoint и провайдеры OpenRouter.": "API key, endpoint and OpenRouter providers.",
     "📝 Анализ": "📝 Analysis",
     "Параметры /analyze и /anal.": "Parameters of /analyze and /anal.",
-    "💬 Ответы /ask": "💬 /ask answers",
+    "💬 Ответы": "💬 Answers",
     "Параметры ответов на вопросы и упоминания.": "Parameters of answers to questions and mentions.",
     "Распознавание картинок, стикеров и GIF.": "Recognition of images, stickers and GIFs.",
     "Поиск в интернете через OpenRouter.": "Web search via OpenRouter.",
     "Ответы в чатах, где бота нет.": "Answers in chats the bot is not a member of.",
     "🎭 Персона": "🎭 Persona",
     "Роль и стиль бота в системных промптах.": "The bot's role and style in system prompts.",
-    "🗄 Данные": "🗄 Data",
+    "🗄️ Данные": "🗄️ Data",
     "Сбор и хранение сообщений.": "Message collection and storage.",
     "🌍 Язык": "🌍 Language",
     "Язык панели, Mini App и меню команд админа.": "Language of the panel, Mini App and admin command menu.",
@@ -496,7 +496,7 @@ EN = {
     "И ещё {count} — уточни поиск.": "And {count} more — refine the search.",
     "Никого не нашлось.": "Nobody found.",
     "Открыть {ref}": "Open {ref}",
-    "🏷 Люди ({count})": "🏷 People ({count})",
+    "🏷️ Люди ({count})": "🏷️ People ({count})",
     "Алиасы помогают боту понять, о ком речь, пол — правильно склонять. "
     "Найди человека по имени, @username, алиасу или id и нажми на него.":
         "Aliases help the bot understand who is meant, gender helps it use the right grammatical forms. "
@@ -541,4 +541,5 @@ EN = {
     "Очистить": "Clear",
     "Открой админку из Telegram: кнопка «Mini App» в панели /admin.":
         "Open the admin app from Telegram: the “Mini App” button in the /admin panel.",
+    "Эта панель доступна только администратору бота.": "This panel is only available to the bot admin.",
 }

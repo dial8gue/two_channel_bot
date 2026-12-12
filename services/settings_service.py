@@ -57,6 +57,8 @@ class Section:
     id: str
     title: str
     description: str = ""
+    # Key of the setting shown under the title in the Mini App list; "" = the first one
+    primary: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,14 +88,16 @@ class SettingSpec:
 
 SECTIONS: List[Section] = [
     Section("models", "🧠 Модели", "Какие модели использует бот."),
-    Section("connection", "🔌 Подключение", "API-ключ, endpoint и провайдеры OpenRouter."),
+    Section("connection", "🔌 Подключение", "API-ключ, endpoint и провайдеры OpenRouter.",
+            primary="openai_base_url"),
     Section("analysis", "📝 Анализ", "Параметры /analyze и /anal."),
-    Section("ask", "💬 Ответы /ask", "Параметры ответов на вопросы и упоминания."),
-    Section("vision", "🖼 Vision", "Распознавание картинок, стикеров и GIF."),
+    Section("ask", "💬 Ответы", "Параметры ответов на вопросы и упоминания.",
+            primary="inline_context_messages"),
+    Section("vision", "🖼️ Vision", "Распознавание картинок, стикеров и GIF."),
     Section("web", "🌐 Web Search", "Поиск в интернете через OpenRouter."),
     Section("guest", "👤 Guest Mode", "Ответы в чатах, где бота нет."),
     Section("persona", "🎭 Персона", "Роль и стиль бота в системных промптах."),
-    Section("data", "🗄 Данные", "Сбор и хранение сообщений."),
+    Section("data", "🗄️ Данные", "Сбор и хранение сообщений."),
     Section("interface", "🌍 Язык", "Язык панели, Mini App и меню команд админа."),
 ]
 

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from aiogram.utils.web_app import WebAppInitData, safe_parse_webapp_init_data
+from aiogram.utils.web_app import WebAppInitData, WebAppUser, safe_parse_webapp_init_data
 
 # initData older than this is rejected (protects against replay of leaked data)
 MAX_INIT_DATA_AGE = timedelta(hours=24)
@@ -11,9 +11,11 @@ MAX_INIT_DATA_AGE = timedelta(hours=24)
 class AuthError(Exception):
     """Request is not authenticated (status 401) or not allowed (status 403)."""
 
-    def __init__(self, message: str, status: int = 401):
+    def __init__(self, message: str, status: int = 401, user: Optional[WebAppUser] = None):
         super().__init__(message)
         self.status = status
+        # Verified user of a valid initData (403), to answer in their language
+        self.user = user
 
 
 def authenticate(
@@ -43,5 +45,5 @@ def authenticate(
         raise AuthError("initData is expired")
 
     if data.user is None or data.user.id != admin_id:
-        raise AuthError("Only the bot admin can use this app", status=403)
+        raise AuthError("Only the bot admin can use this app", status=403, user=data.user)
     return data
