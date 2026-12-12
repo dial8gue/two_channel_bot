@@ -7,6 +7,8 @@ ephemeral for the admin) the bot tries an ephemeral message by user id, which
 works when the bot is a chat administrator, and otherwise sends the panel to
 the private chat.
 
+Texts follow the interface language (utils/i18n.py): builders take ``lang``.
+
 Callback data: gp:<chat_id>:<action>[:<arg>[:<arg>]]
 """
 import logging
@@ -32,6 +34,7 @@ from services.settings_service import (
     KIND_BOOL, KIND_TEXT, SECTIONS_BY_ID, SETTINGS_BY_KEY, SettingsService,
     get_spec, group_sections, group_specs,
 )
+from utils.i18n import LANG_RU, error_text, lang_for, tr
 
 
 logger = logging.getLogger(__name__)
@@ -77,24 +80,30 @@ async def build_home(
     config: Config,
     note: str = "",
     settings_service: Optional[SettingsService] = None,
+    lang: str = LANG_RU,
 ) -> Tuple[str, InlineKeyboardMarkup]:
     """Main screen of the group panel."""
     enabled = await admin_service.is_group_enabled(chat_id)
     chats = await message_service.get_available_chats()
     count = next((c["message_count"] for c in chats if c["chat_id"] == chat_id), 0)
-    text = (
-        f"⚙️ <b>Панель группы «{_esc(title)}»</b>\n"
+    text = tr(
+        "⚙️ <b>Панель группы «{title}»</b>\n"
         "Видна только тебе.\n\n"
-        f"Бот в группе: {'✅ работает' if enabled else '⛔ выключен'}\n"
-        f"Сбор сообщений: {'✅' if config.collection_enabled else '❌'}\n"
-        f"Сообщений в базе: {count}"
+        "Бот в группе: {status}\n"
+        "Сбор сообщений: {collection}\n"
+        "Сообщений в базе: {count}",
+        lang,
+        title=_esc(title),
+        status=tr("✅ работает", lang) if enabled else tr("⛔ выключен", lang),
+        collection="✅" if config.collection_enabled else "❌",
+        count=count,
     )
     if note:
         text += f"\n\n{note}"
     rows: List[List[InlineKeyboardButton]] = [
-        [_button("📊 Анализ", _cb(chat_id, "an"), style="primary")],
+        [_button(tr("📊 Анализ", lang), _cb(chat_id, "an"), style="primary")],
         [_button(
-            "⏸ Выключить бота здесь" if enabled else "▶️ Включить бота здесь",
+            tr("⏸ Выключить бота здесь", lang) if enabled else tr("▶️ Включить бота здесь", lang),
             _cb(chat_id, "tg"),
             style="danger" if enabled else "success",
         )],
@@ -102,37 +111,39 @@ async def build_home(
     if settings_service is not None:
         own = len(settings_service.overridden_keys(chat_id))
         rows.append([_button(
-            "🎛 Настройки группы" + (f" · {own}" if own else ""), _cb(chat_id, "st"),
+            tr("🎛 Настройки группы", lang) + (f" · {own}" if own else ""), _cb(chat_id, "st"),
         )])
     link = await _bot_link(bot, "admin")
     if link:
-        rows.append([InlineKeyboardButton(text="⚙️ Полная панель в личке", url=link)])
+        rows.append([InlineKeyboardButton(text=tr("⚙️ Полная панель в личке", lang), url=link)])
     me = await bot.me()
     # web_app buttons are not allowed in groups and ephemeral messages; the
     # Main Mini App link (configured in @BotFather) opens the app instead
     if getattr(me, "has_main_web_app", False) and me.username:
         rows.append([InlineKeyboardButton(
-            text="🖥 Mini App", url=f"https://t.me/{me.username}?startapp=admin",
+            text=tr("🖥 Mini App", lang), url=f"https://t.me/{me.username}?startapp=admin",
         )])
-    rows.append([_button("✖️ Закрыть", _cb(chat_id, "x"))])
+    rows.append([_button(tr("✖️ Закрыть", lang), _cb(chat_id, "x"))])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def build_periods(chat_id: int, default_hours: int) -> Tuple[str, InlineKeyboardMarkup]:
-    text = "📊 <b>Анализ</b>\n\nЗа сколько часов?"
+def build_periods(chat_id: int, default_hours: int, lang: str = LANG_RU) -> Tuple[str, InlineKeyboardMarkup]:
+    text = tr("📊 <b>Анализ</b>\n\nЗа сколько часов?", lang)
     row = [
-        _button(f"{h} ч", _cb(chat_id, "p", h), style="primary" if h == default_hours else None)
+        _button(tr("{hours} ч", lang, hours=h), _cb(chat_id, "p", h),
+                style="primary" if h == default_hours else None)
         for h in PERIODS
     ]
-    return text, InlineKeyboardMarkup(inline_keyboard=[row, [_button("⬅️ Назад", _cb(chat_id, "h"))]])
+    back = [_button(tr("⬅️ Назад", lang), _cb(chat_id, "h"))]
+    return text, InlineKeyboardMarkup(inline_keyboard=[row, back])
 
 
-def build_targets(chat_id: int, hours: int) -> Tuple[str, InlineKeyboardMarkup]:
-    text = f"📊 <b>Анализ за {hours} ч</b>\n\nКуда отправить результат?"
+def build_targets(chat_id: int, hours: int, lang: str = LANG_RU) -> Tuple[str, InlineKeyboardMarkup]:
+    text = tr("📊 <b>Анализ за {hours} ч</b>\n\nКуда отправить результат?", lang, hours=hours)
     rows = [
-        [_button("📢 В группу", _cb(chat_id, "r", hours, TARGET_CHAT))],
-        [_button("🔒 Мне в личку", _cb(chat_id, "r", hours, TARGET_ME))],
-        [_button("⬅️ Назад", _cb(chat_id, "an"))],
+        [_button(tr("📢 В группу", lang), _cb(chat_id, "r", hours, TARGET_CHAT))],
+        [_button(tr("🔒 Мне в личку", lang), _cb(chat_id, "r", hours, TARGET_ME))],
+        [_button(tr("⬅️ Назад", lang), _cb(chat_id, "an"))],
     ]
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -156,39 +167,41 @@ async def build_settings_home(
     title: str,
     settings_service: SettingsService,
     note: str = "",
+    lang: str = LANG_RU,
 ) -> Tuple[str, InlineKeyboardMarkup]:
     """Overview of the group's own settings and the list of sections."""
     keys = settings_service.overridden_keys(chat_id)
     lines = [
-        f"🎛 <b>Настройки группы «{_esc(title)}»</b>",
-        "Действуют только здесь. Что не задано, берётся из глобальных настроек.",
+        tr("🎛 <b>Настройки группы «{title}»</b>", lang, title=_esc(title)),
+        tr("Действуют только здесь. Что не задано, берётся из глобальных настроек.", lang),
     ]
     if keys:
-        lines.append("\n<b>Своё в группе</b>")
+        lines.append("\n" + tr("<b>Своё в группе</b>", lang))
         for key in keys:
             spec = get_spec(key)
             lines.append(
-                f"• {_esc(SECTIONS_BY_ID[spec.section].title)} · {_esc(spec.label)}: "
-                f"<code>{_esc(settings_service.display(key, chat_id))}</code>"
+                f"• {_esc(tr(SECTIONS_BY_ID[spec.section].title, lang))} · {_esc(tr(spec.label, lang))}: "
+                f"<code>{_esc(settings_service.display(key, chat_id, lang=lang))}</code>"
             )
     else:
-        lines.append("\nСвоих настроек нет, всё как в глобальных.")
+        lines.append("\n" + tr("Своих настроек нет, всё как в глобальных.", lang))
 
     buttons = []
     for section in group_sections():
         own = sum(1 for key in keys if get_spec(key).section == section.id)
         buttons.append(_button(
-            section.title + (f" · {own}" if own else ""), _cb(chat_id, "ss", section.id),
+            tr(section.title, lang) + (f" · {own}" if own else ""), _cb(chat_id, "ss", section.id),
         ))
     rows: List[List[InlineKeyboardButton]] = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     if keys:
-        rows.append([_button("♻️ Сбросить все", _cb(chat_id, "sa"), style="danger")])
+        rows.append([_button(tr("♻️ Сбросить все", lang), _cb(chat_id, "sa"), style="danger")])
     me = await bot.me()
     if getattr(me, "has_main_web_app", False) and me.username:
         rows.append([InlineKeyboardButton(
-            text="🖥 Открыть в Mini App", url=f"https://t.me/{me.username}?startapp=g{chat_id}",
+            text=tr("🖥 Открыть в Mini App", lang),
+            url=f"https://t.me/{me.username}?startapp=g{chat_id}",
         )])
-    rows.append([_button("⬅️ Назад", _cb(chat_id, "h"))])
+    rows.append([_button(tr("⬅️ Назад", lang), _cb(chat_id, "h"))])
     return _note("\n".join(lines), note), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -197,25 +210,27 @@ def build_settings_section(
     section_id: str,
     settings_service: SettingsService,
     note: str = "",
+    lang: str = LANG_RU,
 ) -> Tuple[str, InlineKeyboardMarkup]:
     """Settings of one section with group values; booleans toggle right here."""
     section = SECTIONS_BY_ID[section_id]
-    lines = [f"<b>{_esc(section.title)}</b>", _esc(section.description), ""]
+    lines = [f"<b>{_esc(tr(section.title, lang))}</b>", _esc(tr(section.description, lang)), ""]
     rows: List[List[InlineKeyboardButton]] = []
     for spec in group_specs(section_id):
         value = settings_service.get(spec.key, chat_id)
         own = settings_service.is_overridden(spec.key, chat_id)
-        shown = settings_service.display(spec.key, chat_id)
-        lines.append(f"• {_esc(spec.label)}: <code>{_esc(shown)}</code>{' ✎' if own else ''}")
+        shown = settings_service.display(spec.key, chat_id, lang=lang)
+        label = tr(spec.label, lang)
+        lines.append(f"• {_esc(label)}: <code>{_esc(shown)}</code>{' ✎' if own else ''}")
         if spec.kind == KIND_BOOL:
             rows.append([_button(
-                f"{'✅' if value else '❌'} {spec.label}", _cb(chat_id, "sb", spec.key),
+                f"{'✅' if value else '❌'} {label}", _cb(chat_id, "sb", spec.key),
                 style="success" if value else "danger",
             )])
         else:
-            rows.append([_button(_short(f"{spec.label}: {shown}"), _cb(chat_id, "sk", spec.key))])
-    lines.append("\n<i>✎ — своё значение группы, остальное как в глобальных</i>")
-    rows.append([_button("⬅️ Настройки группы", _cb(chat_id, "st"))])
+            rows.append([_button(_short(f"{label}: {shown}"), _cb(chat_id, "sk", spec.key))])
+    lines.append("\n<i>" + tr("✎ — своё значение группы, остальное как в глобальных", lang) + "</i>")
+    rows.append([_button(tr("⬅️ Настройки группы", lang), _cb(chat_id, "st"))])
     return _note("\n".join(lines), note), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -225,24 +240,29 @@ async def build_setting_card(
     key: str,
     settings_service: SettingsService,
     note: str = "",
+    lang: str = LANG_RU,
 ) -> Tuple[str, InlineKeyboardMarkup]:
     """One setting: quick options, link to type a value in the private chat, reset."""
     spec = get_spec(key)
-    info = settings_service.describe(key, chat_id)
+    info = settings_service.describe(key, chat_id, lang=lang)
     section = SECTIONS_BY_ID[spec.section]
-    text = f"<b>{_esc(section.title)} · {_esc(spec.label)}</b>\n{_esc(spec.help)}\n\n"
+    text = (
+        f"<b>{_esc(tr(section.title, lang))} · {_esc(info['label'])}</b>\n"
+        f"{_esc(info['help'])}\n\n"
+    )
     if spec.kind == KIND_TEXT:
         value = str(info["value"] or "")
         if len(value) > TEXT_PREVIEW_LIMIT:
             value = value[:TEXT_PREVIEW_LIMIT] + "…"
-        status = "своя для группы" if info["overridden"] else "как в глобальных"
-        text += f"Сейчас ({status}, {info['display']}):\n<blockquote expandable>{_esc(value)}</blockquote>"
+        status = tr("своя для группы", lang) if info["overridden"] else tr("как в глобальных", lang)
+        text += tr("Сейчас ({status}, {size}):", lang, status=status, size=info["display"])
+        text += f"\n<blockquote expandable>{_esc(value)}</blockquote>"
     else:
-        text += f"Сейчас: <code>{_esc(info['display'])}</code>"
+        text += tr("Сейчас: <code>{value}</code>", lang, value=_esc(info["display"]))
         if info["overridden"]:
-            text += f"\nГлобально: <code>{_esc(info['default_display'])}</code>"
+            text += "\n" + tr("Глобально: <code>{value}</code>", lang, value=_esc(info["default_display"]))
         else:
-            text += " (как в глобальных)"
+            text += tr(" (как в глобальных)", lang)
 
     options = []
     for option in info["options"]:
@@ -255,22 +275,25 @@ async def build_setting_card(
     if info["text_input"]:
         link = await _bot_link(bot, group_setting_payload(chat_id, key))
         if link:
-            rows.append([InlineKeyboardButton(text="✏️ Ввести значение в личке", url=link)])
+            rows.append([InlineKeyboardButton(text=tr("✏️ Ввести значение в личке", lang), url=link)])
     if info["overridden"]:
-        rows.append([_button("↩️ Как в глобальных", _cb(chat_id, "sr", key))])
-    rows.append([_button("⬅️ Назад", _section_back(chat_id, spec.section))])
+        rows.append([_button(tr("↩️ Как в глобальных", lang), _cb(chat_id, "sr", key))])
+    rows.append([_button(tr("⬅️ Назад", lang), _section_back(chat_id, spec.section))])
     return _note(text, note), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def build_reset_confirm(chat_id: int, settings_service: SettingsService) -> Tuple[str, InlineKeyboardMarkup]:
+def build_reset_confirm(
+    chat_id: int, settings_service: SettingsService, lang: str = LANG_RU,
+) -> Tuple[str, InlineKeyboardMarkup]:
     count = len(settings_service.overridden_keys(chat_id))
-    text = (
+    text = tr(
         "♻️ <b>Сбросить настройки группы?</b>\n\n"
-        f"Своих значений: {count}. Группа снова будет работать по глобальным настройкам."
+        "Своих значений: {count}. Группа снова будет работать по глобальным настройкам.",
+        lang, count=count,
     )
     rows = [
-        [_button("♻️ Да, сбросить", _cb(chat_id, "sy"), style="danger")],
-        [_button("Отмена", _cb(chat_id, "st"))],
+        [_button(tr("♻️ Да, сбросить", lang), _cb(chat_id, "sy"), style="danger")],
+        [_button(tr("Отмена", lang), _cb(chat_id, "st"))],
     ]
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -283,14 +306,19 @@ async def _settings_action(
     chat_id: int,
     action: str,
     args: List[str],
+    lang: str = LANG_RU,
 ) -> None:
     """Buttons of the group settings screens (actions st, ss, sk, so, sb, sr, sa, sy)."""
     async def home(note: str = "") -> None:
         title = await _group_title(bot, admin_service, chat_id)
-        await _edit(callback, *await build_settings_home(bot, chat_id, title, settings_service, note))
+        await _edit(callback, *await build_settings_home(
+            bot, chat_id, title, settings_service, note, lang=lang,
+        ))
 
     async def card(key: str, note: str = "") -> None:
-        await _edit(callback, *await build_setting_card(bot, chat_id, key, settings_service, note))
+        await _edit(callback, *await build_setting_card(
+            bot, chat_id, key, settings_service, note, lang=lang,
+        ))
 
     if action == "st":
         await callback.answer()
@@ -298,12 +326,12 @@ async def _settings_action(
         return
     if action == "sa":
         await callback.answer()
-        await _edit(callback, *build_reset_confirm(chat_id, settings_service))
+        await _edit(callback, *build_reset_confirm(chat_id, settings_service, lang=lang))
         return
     if action == "sy":
         removed = await settings_service.reset_group(chat_id)
-        await callback.answer("Настройки группы сброшены")
-        await home(f"✅ Сброшено настроек: {removed}")
+        await callback.answer(tr("Настройки группы сброшены", lang))
+        await home("✅ " + tr("Сброшено настроек: {count}", lang, count=removed))
         return
     if action == "ss":
         section_id = args[0]
@@ -315,7 +343,7 @@ async def _settings_action(
         if len(specs) == 1:
             await card(specs[0].key)
         else:
-            await _edit(callback, *build_settings_section(chat_id, section_id, settings_service))
+            await _edit(callback, *build_settings_section(chat_id, section_id, settings_service, lang=lang))
         return
 
     key = args[0] if args else ""
@@ -329,20 +357,20 @@ async def _settings_action(
             await card(key)
         elif action == "so":
             await settings_service.set_option(key, int(args[1]), chat_id=chat_id)
-            await callback.answer("Сохранено")
-            await card(key, "✅ Сохранено")
+            await callback.answer(tr("Сохранено", lang))
+            await card(key, "✅ " + tr("Сохранено", lang))
         elif action == "sb":
             value = await settings_service.toggle(key, chat_id=chat_id)
-            await callback.answer(f"{spec.label}: {'вкл' if value else 'выкл'}")
-            await _edit(callback, *build_settings_section(chat_id, spec.section, settings_service))
+            await callback.answer(f"{tr(spec.label, lang)}: {tr('вкл' if value else 'выкл', lang)}")
+            await _edit(callback, *build_settings_section(chat_id, spec.section, settings_service, lang=lang))
         elif action == "sr":
             await settings_service.reset(key, chat_id=chat_id)
-            await callback.answer("Как в глобальных")
-            await card(key, "↩️ Группа снова использует глобальное значение")
+            await callback.answer(tr("Как в глобальных", lang))
+            await card(key, tr("↩️ Группа снова использует глобальное значение", lang))
         else:
             await callback.answer()
     except ValueError as e:
-        await callback.answer(f"❌ {e}", show_alert=True)
+        await callback.answer(f"❌ {error_text(e, lang)}", show_alert=True)
 
 
 async def _edit(callback: CallbackQuery, text: str, markup: Optional[InlineKeyboardMarkup]) -> None:
@@ -415,6 +443,7 @@ def create_group_panel_router(config: Config) -> Router:
             bot, chat_id, message.chat.title or str(chat_id),
             admin_service, message_service, config,
             settings_service=settings_service,
+            lang=lang_for(settings_service, message.from_user),
         )
         admin_id = message.from_user.id
 
@@ -464,8 +493,9 @@ def create_group_panel_router(config: Config) -> Router:
         settings_service: Optional[SettingsService] = None,
     ):
         """Buttons of the group panel."""
+        lang = lang_for(settings_service, callback.from_user)
         if callback.from_user.id != config.admin_id:
-            await callback.answer("Эта панель только для администратора бота", show_alert=True)
+            await callback.answer(tr("Эта панель только для администратора бота", lang), show_alert=True)
             return
         try:
             _, chat_id_str, action, *args = callback.data.split(":")
@@ -483,6 +513,7 @@ def create_group_panel_router(config: Config) -> Router:
             if action in SETTINGS_ACTIONS and settings_service is not None:
                 await _settings_action(
                     callback, bot, admin_service, settings_service, chat_id, action, args,
+                    lang=lang,
                 )
                 return
 
@@ -492,19 +523,21 @@ def create_group_panel_router(config: Config) -> Router:
                     settings_service.get("analysis_period_hours", chat_id)
                     if settings_service is not None else config.analysis_period_hours
                 )
-                await _edit(callback, *build_periods(chat_id, default_hours))
+                await _edit(callback, *build_periods(chat_id, default_hours, lang=lang))
                 return
 
             if action == "p":
                 await callback.answer()
-                await _edit(callback, *build_targets(chat_id, int(args[0])))
+                await _edit(callback, *build_targets(chat_id, int(args[0]), lang=lang))
                 return
 
             note = ""
             if action == "tg":
                 enabled = await admin_service.is_group_enabled(chat_id)
                 await admin_service.toggle_group(chat_id, enabled=not enabled)
-                await callback.answer("Бот выключен в группе" if enabled else "Бот включён в группе")
+                await callback.answer(
+                    tr("Бот выключен в группе", lang) if enabled else tr("Бот включён в группе", lang)
+                )
             elif action == "r":
                 hours, target = int(args[0]), args[1]
                 to_group = target == TARGET_CHAT
@@ -519,21 +552,23 @@ def create_group_panel_router(config: Config) -> Router:
                     chat_id_to_analyze=chat_id,
                     admin_id=callback.from_user.id,
                 )
-                await callback.answer("⏳ Анализ запущен")
-                where = "в группу" if to_group else "тебе в личку"
-                note = f"⏳ Анализ за {hours} ч запущен, результат придёт {where}."
+                await callback.answer(tr("⏳ Анализ запущен", lang))
+                if to_group:
+                    note = tr("⏳ Анализ за {hours} ч запущен, результат придёт в группу.", lang, hours=hours)
+                else:
+                    note = tr("⏳ Анализ за {hours} ч запущен, результат придёт тебе в личку.", lang, hours=hours)
             else:
                 await callback.answer()
 
             title = await _group_title(bot, admin_service, chat_id)
             await _edit(callback, *await build_home(
                 bot, chat_id, title, admin_service, message_service, config, note=note,
-                settings_service=settings_service,
+                settings_service=settings_service, lang=lang,
             ))
         except Exception as e:
             logger.error(f"Group panel action '{action}' failed: {e}", exc_info=True)
             try:
-                await callback.answer("❌ Ошибка, подробности в логах", show_alert=True)
+                await callback.answer(tr("❌ Ошибка, подробности в логах", lang), show_alert=True)
             except TelegramAPIError:
                 pass
 

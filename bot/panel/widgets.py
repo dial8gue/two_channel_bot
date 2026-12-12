@@ -5,8 +5,11 @@ from typing import Any
 from aiogram.types import DisabledButton, InlineKeyboardButton
 from aiogram_dialog import DialogManager
 from aiogram_dialog.widgets.kbd import Select
+from aiogram_dialog.widgets.text import Const
 from aiogram import F
 from aiogram_dialog.widgets.style import EMPTY_STYLE, Style, StyleCase
+
+from utils.i18n import lang_for, tr
 
 
 # Button colors (Bot API 9.4)
@@ -27,6 +30,19 @@ PRIMARY = Style(style="primary")
 def esc(value: Any) -> str:
     """Escape a value for HTML parse mode."""
     return html.escape(str(value), quote=False)
+
+
+def panel_lang(manager: DialogManager) -> str:
+    """Interface language for the user of the current update."""
+    data = manager.middleware_data
+    return lang_for(data.get("settings_service"), data.get("event_from_user"))
+
+
+class Tr(Const):
+    """Constant text translated to the interface language at render time."""
+
+    async def _render_text(self, data: dict, manager: DialogManager) -> str:
+        return tr(self.text, panel_lang(manager))
 
 
 def short(text: str, limit: int = 40) -> str:

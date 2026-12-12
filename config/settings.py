@@ -91,6 +91,8 @@ class Config:
     webapp_url: Optional[str] = None
     webapp_host: str = "0.0.0.0"
     webapp_port: int = 8080
+    # Language of the admin panel and Mini App: auto | ru | en
+    ui_language: str = "auto"
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -164,6 +166,9 @@ class Config:
             raise ValueError("WEBAPP_URL must start with https:// (Telegram requires HTTPS)")
         webapp_host = (os.getenv("WEBAPP_HOST") or "0.0.0.0").strip()
         webapp_port = cls._get_int_env("WEBAPP_PORT", default=8080)
+        ui_language = (os.getenv("UI_LANGUAGE") or "auto").strip().lower()
+        if ui_language not in ("auto", "ru", "en"):
+            raise ValueError(f"UI_LANGUAGE must be one of auto, ru, en, got: {ui_language}")
         # Validate positive values
         cls._validate_positive("MAX_TOKENS", max_tokens)
         cls._validate_positive("INLINE_CONTEXT_MESSAGES", inline_context_messages)
@@ -246,6 +251,7 @@ class Config:
             webapp_url=webapp_url,
             webapp_host=webapp_host,
             webapp_port=webapp_port,
+            ui_language=ui_language,
         )
     
     @staticmethod

@@ -4,7 +4,12 @@ aiohttp application of the admin Mini App.
 Runs inside the bot process and shares its services. Every /api request must
 carry Telegram initData in the header ``Authorization: tma <initData>``;
 see webapp/auth.py. TLS is terminated by the reverse proxy (Caddy).
+
+Texts follow the interface language (utils/i18n.py): the language is resolved
+per request from the ``ui_language`` setting and the admin's Telegram
+language; GET /api/i18n hands the translation table to the frontend.
 """
+import json
 import logging
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict
@@ -16,6 +21,7 @@ from bot.group_actions import leave_group
 from services.settings_service import (
     SECTIONS, SETTINGS_BY_KEY, group_sections, group_specs, section_specs,
 )
+from utils.i18n import error_text, lang_for, messages, tr, ui_language_setting
 from webapp.auth import AuthError, authenticate
 
 
@@ -37,6 +43,22 @@ def _error(message: str, status: int = 400) -> web.Response:
     return web.json_response({"error": message}, status=status)
 
 
+def _lang(request: web.Request) -> str:
+    return request.get("lang", "ru")
+
+
+def _fail(request: web.Request, text: str, status: int = 400, **params: Any) -> web.Response:
+    """Error response with a translated message."""
+    return _error(tr(text, _lang(request), **params), status=status)
+
+
+def _bad_request(request: web.Request, text: str) -> web.HTTPBadRequest:
+    return web.HTTPBadRequest(
+        text=json.dumps({"error": tr(text, _lang(request))}, ensure_ascii=False),
+        content_type="application/json",
+    )
+
+
 @web.middleware
 async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
     """Check initData for API calls; static files are public."""
@@ -51,13 +73,14 @@ async def auth_middleware(request: web.Request, handler: Handler) -> web.StreamR
         logger.warning(f"Mini App auth failed: {e}", extra={"path": request.path})
         return _error(str(e), status=e.status)
     request["user_id"] = data.user.id
+    request["lang"] = lang_for(deps.get("settings_service"), data.user)
     try:
         response = await handler(request)
     except web.HTTPException:
         raise
     except Exception as e:
         logger.error(f"Mini App API error on {request.path}: {e}", exc_info=True)
-        return _error("Внутренняя ошибка, подробности в логах бота.", status=500)
+        return _fail(request, "Внутренняя ошибка, подробности в логах бота.", status=500)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -74,9 +97,9 @@ async def _json(request: web.Request) -> Dict[str, Any]:
     try:
         body = await request.json()
     except Exception:
-        raise web.HTTPBadRequest(text='{"error": "Нужен JSON"}', content_type="application/json")
+        raise _bad_request(request, "Нужен JSON")
     if not isinstance(body, dict):
-        raise web.HTTPBadRequest(text='{"error": "Нужен JSON-объект"}', content_type="application/json")
+        raise _bad_request(request, "Нужен JSON-объект")
     return body
 
 
@@ -88,21 +111,29 @@ async def index(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
+async def get_i18n(request: web.Request) -> web.Response:
+    """Interface language and the translation table of the frontend."""
+    lang = _lang(request)
+    setting = ui_language_setting(_deps(request).get("settings_service"))
+    return web.json_response({"lang": lang, "setting": setting, "messages": messages(lang)})
+
+
 async def get_state(request: web.Request) -> web.Response:
     """Everything the settings screen needs in one request."""
     deps = _deps(request)
     settings = deps["settings_service"]
+    lang = _lang(request)
     sections = [
         {
             "id": section.id,
-            "title": section.title,
-            "description": section.description,
-            "settings": [settings.describe(spec.key) for spec in section_specs(section.id)],
+            "title": tr(section.title, lang),
+            "description": tr(section.description, lang),
+            "settings": [settings.describe(spec.key, lang=lang) for spec in section_specs(section.id)],
         }
         for section in SECTIONS
     ]
     summary = {
-        "model": settings.display("openai_model"),
+        "model": settings.display("openai_model", lang=lang),
         "total_messages": await deps["admin_service"].count_messages(),
         "collection_enabled": settings.get("collection_enabled"),
         "vision_enabled": settings.get("vision_enabled"),
@@ -116,26 +147,26 @@ async def get_state(request: web.Request) -> web.Response:
 async def set_setting(request: web.Request) -> web.Response:
     key = request.match_info["key"]
     if key not in SETTINGS_BY_KEY:
-        return _error("Неизвестная настройка", status=404)
+        return _fail(request, "Неизвестная настройка", status=404)
     body = await _json(request)
     if "value" not in body:
-        return _error("Нет поля value")
+        return _fail(request, "Нет поля value")
     settings = _deps(request)["settings_service"]
     try:
         await settings.set(key, body["value"])
     except ValueError as e:
-        return _error(str(e))
+        return _error(error_text(e, _lang(request)))
     logger.info("Setting changed from Mini App", extra={"key": key, "admin_id": request["user_id"]})
-    return web.json_response(settings.describe(key))
+    return web.json_response(settings.describe(key, lang=_lang(request)))
 
 
 async def reset_setting(request: web.Request) -> web.Response:
     key = request.match_info["key"]
     if key not in SETTINGS_BY_KEY:
-        return _error("Неизвестная настройка", status=404)
+        return _fail(request, "Неизвестная настройка", status=404)
     settings = _deps(request)["settings_service"]
     await settings.reset(key)
-    return web.json_response(settings.describe(key))
+    return web.json_response(settings.describe(key, lang=_lang(request)))
 
 
 async def _group_or_error(request: web.Request):
@@ -143,14 +174,14 @@ async def _group_or_error(request: web.Request):
     try:
         chat_id = int(request.match_info["chat_id"])
     except ValueError:
-        return None, _error("Некорректный chat_id")
+        return None, _fail(request, "Некорректный chat_id")
     group = await _deps(request)["admin_service"].get_group(chat_id)
     if group is None:
-        return None, _error("Группа не найдена", status=404)
+        return None, _fail(request, "Группа не найдена", status=404)
     return chat_id, group
 
 
-def _group_settings_json(settings, chat_id: int, title: str) -> Dict[str, Any]:
+def _group_settings_json(settings, chat_id: int, title: str, lang: str) -> Dict[str, Any]:
     return {
         "chat_id": chat_id,
         "title": title,
@@ -158,9 +189,11 @@ def _group_settings_json(settings, chat_id: int, title: str) -> Dict[str, Any]:
         "sections": [
             {
                 "id": section.id,
-                "title": section.title,
-                "description": section.description,
-                "settings": [settings.describe(spec.key, chat_id) for spec in group_specs(section.id)],
+                "title": tr(section.title, lang),
+                "description": tr(section.description, lang),
+                "settings": [
+                    settings.describe(spec.key, chat_id, lang=lang) for spec in group_specs(section.id)
+                ],
             }
             for section in group_sections()
         ],
@@ -172,7 +205,7 @@ async def get_group_settings(request: web.Request) -> web.Response:
     if chat_id is None:
         return group
     settings = _deps(request)["settings_service"]
-    return web.json_response(_group_settings_json(settings, chat_id, group.title))
+    return web.json_response(_group_settings_json(settings, chat_id, group.title, _lang(request)))
 
 
 async def set_group_setting(request: web.Request) -> web.Response:
@@ -182,20 +215,20 @@ async def set_group_setting(request: web.Request) -> web.Response:
     key = request.match_info["key"]
     spec = SETTINGS_BY_KEY.get(key)
     if spec is None or not spec.per_group:
-        return _error("Эту настройку нельзя менять для группы", status=404)
+        return _fail(request, "Эту настройку нельзя менять для группы", status=404)
     body = await _json(request)
     if "value" not in body:
-        return _error("Нет поля value")
+        return _fail(request, "Нет поля value")
     settings = _deps(request)["settings_service"]
     try:
         await settings.set(key, body["value"], chat_id=chat_id)
     except ValueError as e:
-        return _error(str(e))
+        return _error(error_text(e, _lang(request)))
     logger.info(
         "Group setting changed from Mini App",
         extra={"chat_id": chat_id, "key": key, "admin_id": request["user_id"]},
     )
-    return web.json_response(settings.describe(key, chat_id))
+    return web.json_response(settings.describe(key, chat_id, lang=_lang(request)))
 
 
 async def reset_group_setting(request: web.Request) -> web.Response:
@@ -205,10 +238,10 @@ async def reset_group_setting(request: web.Request) -> web.Response:
     key = request.match_info["key"]
     spec = SETTINGS_BY_KEY.get(key)
     if spec is None or not spec.per_group:
-        return _error("Эту настройку нельзя менять для группы", status=404)
+        return _fail(request, "Эту настройку нельзя менять для группы", status=404)
     settings = _deps(request)["settings_service"]
     await settings.reset(key, chat_id=chat_id)
-    return web.json_response(settings.describe(key, chat_id))
+    return web.json_response(settings.describe(key, chat_id, lang=_lang(request)))
 
 
 async def reset_group_settings(request: web.Request) -> web.Response:
@@ -217,14 +250,14 @@ async def reset_group_settings(request: web.Request) -> web.Response:
         return group
     body = await _json(request)
     if body.get("confirm") is not True:
-        return _error("Нужно подтверждение")
+        return _fail(request, "Нужно подтверждение")
     settings = _deps(request)["settings_service"]
     await settings.reset_group(chat_id)
     logger.info(
         "Group settings reset from Mini App",
         extra={"chat_id": chat_id, "admin_id": request["user_id"]},
     )
-    return web.json_response(_group_settings_json(settings, chat_id, group.title))
+    return web.json_response(_group_settings_json(settings, chat_id, group.title, _lang(request)))
 
 
 async def _chat_counts(deps) -> Dict[int, int]:
@@ -254,10 +287,10 @@ async def toggle_group(request: web.Request) -> web.Response:
     try:
         chat_id = int(request.match_info["chat_id"])
     except ValueError:
-        return _error("Некорректный chat_id")
+        return _fail(request, "Некорректный chat_id")
     admin_service = deps["admin_service"]
     if await admin_service.get_group(chat_id) is None:
-        return _error("Группа не найдена", status=404)
+        return _fail(request, "Группа не найдена", status=404)
     enabled = await admin_service.is_group_enabled(chat_id)
     await admin_service.toggle_group(chat_id, enabled=not enabled)
     return web.json_response({"chat_id": chat_id, "enabled": not enabled})
@@ -268,17 +301,17 @@ async def leave_group_handler(request: web.Request) -> web.Response:
     try:
         chat_id = int(request.match_info["chat_id"])
     except ValueError:
-        return _error("Некорректный chat_id")
+        return _fail(request, "Некорректный chat_id")
     body = await _json(request)
     if body.get("confirm") is not True:
-        return _error("Нужно подтверждение")
+        return _fail(request, "Нужно подтверждение")
     if await deps["admin_service"].get_group(chat_id) is None:
-        return _error("Группа не найдена", status=404)
+        return _fail(request, "Группа не найдена", status=404)
     try:
         await leave_group(deps["bot"], deps["admin_service"], chat_id)
     except Exception as e:
         logger.error(f"Failed to leave group {chat_id}: {e}", exc_info=True)
-        return _error("Не удалось покинуть группу", status=502)
+        return _fail(request, "Не удалось покинуть группу", status=502)
     logger.info("Group left from Mini App", extra={"chat_id": chat_id, "admin_id": request["user_id"]})
     return web.json_response({"left": True})
 
@@ -292,7 +325,7 @@ async def clear_sticker_cache(request: web.Request) -> web.Response:
 async def clear_database(request: web.Request) -> web.Response:
     body = await _json(request)
     if body.get("confirm") is not True:
-        return _error("Нужно подтверждение")
+        return _fail(request, "Нужно подтверждение")
     await _deps(request)["admin_service"].clear_database()
     logger.info("Database cleared from Mini App", extra={"admin_id": request["user_id"]})
     return web.json_response({"cleared": True})
@@ -304,9 +337,9 @@ async def run_analysis(request: web.Request) -> web.Response:
     try:
         hours = int(body.get("hours"))
     except (TypeError, ValueError):
-        return _error("Нужно число часов")
+        return _fail(request, "Нужно число часов")
     if not 1 <= hours <= ANALYSIS_MAX_HOURS:
-        return _error(f"Период: от 1 до {ANALYSIS_MAX_HOURS} часов")
+        return _fail(request, "Период: от 1 до {max} часов", max=ANALYSIS_MAX_HOURS)
     chat = body.get("chat", "all")
     if chat == "all":
         chat_id = None
@@ -314,7 +347,7 @@ async def run_analysis(request: web.Request) -> web.Response:
         try:
             chat_id = int(chat)
         except (TypeError, ValueError):
-            return _error("Некорректный чат")
+            return _fail(request, "Некорректный чат")
     admin_id = request["user_id"]
     start_analysis_in_background(
         bot=deps["bot"],
@@ -357,7 +390,7 @@ def _user_id(request: web.Request) -> int:
     try:
         return int(request.match_info["user_id"])
     except ValueError:
-        raise web.HTTPBadRequest(text='{"error": "Некорректный id"}', content_type="application/json")
+        raise _bad_request(request, "Некорректный id")
 
 
 async def get_people(request: web.Request) -> web.Response:
@@ -370,7 +403,7 @@ async def resolve_person(request: web.Request) -> web.Response:
     people_service = _deps(request)["people_service"]
     user_id = await people_service.resolve(request.query.get("ref", ""))
     if user_id is None:
-        return _error("Пользователь не найден: его нет среди сохранённых сообщений", status=404)
+        return _fail(request, "Пользователь не найден: его нет среди сохранённых сообщений", status=404)
     return web.json_response(_person_json(await people_service.get(user_id)))
 
 
@@ -379,7 +412,7 @@ async def add_aliases(request: web.Request) -> web.Response:
     try:
         person = await _deps(request)["people_service"].add_aliases(_user_id(request), str(body.get("aliases") or ""))
     except ValueError as e:
-        return _error(str(e))
+        return _error(error_text(e, _lang(request)))
     return web.json_response(_person_json(person))
 
 
@@ -387,7 +420,7 @@ async def remove_alias(request: web.Request) -> web.Response:
     body = await _json(request)
     alias = str(body.get("alias") or "")
     if not alias:
-        return _error("Не указан алиас")
+        return _fail(request, "Не указан алиас")
     person = await _deps(request)["people_service"].remove_alias(_user_id(request), alias)
     return web.json_response(_person_json(person))
 
@@ -402,7 +435,7 @@ async def set_gender(request: web.Request) -> web.Response:
     try:
         person = await _deps(request)["people_service"].set_gender(_user_id(request), body.get("gender"))
     except ValueError as e:
-        return _error(str(e))
+        return _error(error_text(e, _lang(request)))
     return web.json_response(_person_json(person))
 
 
@@ -423,6 +456,7 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     app[DEPS] = deps
     app.router.add_get("/", index)
     app.router.add_static("/static/", STATIC_DIR)
+    app.router.add_get("/api/i18n", get_i18n)
     app.router.add_get("/api/state", get_state)
     app.router.add_post("/api/settings/{key}", set_setting)
     app.router.add_post("/api/settings/{key}/reset", reset_setting)

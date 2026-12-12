@@ -55,7 +55,11 @@ async def on_bot_added_to_group(event: ChatMemberUpdated, admin_service: AdminSe
         config = kwargs.get("config")
         if config is not None:
             from bot.commands import set_admin_group_commands
-            await set_admin_group_commands(event.bot, chat.id, config.admin_id)
+            from utils.i18n import ui_language_setting
+            await set_admin_group_commands(
+                event.bot, chat.id, config.admin_id,
+                ui_language_setting(kwargs.get("settings_service")),
+            )
         
     except Exception as e:
         logger.error(f"Error handling bot added to group: {e}", exc_info=True)

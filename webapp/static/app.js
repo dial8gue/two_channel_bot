@@ -12,6 +12,47 @@ const PERIODS = [1, 3, 6, 12, 24];
 let state = null;
 let currentTab = "settings";
 
+// ------------------------------------------------------------------ i18n
+
+// Russian source string -> translation, from GET /api/i18n (empty for Russian)
+let i18n = {};
+const UI_LANGUAGE_KEY = "ui_language";
+
+/** Translate a Russian source string and fill {name} placeholders. */
+function t(text, params) {
+  let result = Object.prototype.hasOwnProperty.call(i18n, text) ? i18n[text] : text;
+  if (params) {
+    result = result.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+  }
+  return result;
+}
+
+/** Mark a source string for translation without translating it yet. */
+function N_(text) {
+  return text;
+}
+
+/** Translate static markup: elements with data-i18n="<source string>". */
+function translateStatic() {
+  for (const el of document.querySelectorAll("[data-i18n]")) {
+    el.textContent = t(el.dataset.i18n);
+  }
+}
+
+async function loadI18n() {
+  const data = await api("i18n");
+  i18n = data.messages || {};
+  document.documentElement.lang = data.lang || "ru";
+  translateStatic();
+}
+
+/** After the interface language changed: reload texts and redraw everything. */
+async function applyLanguage() {
+  await loadI18n();
+  await loadState();
+  await showTab(currentTab);
+}
+
 // ------------------------------------------------------------------ helpers
 
 /** Build a DOM element. Text is always set via textContent (no HTML injection). */
@@ -44,6 +85,7 @@ function haptic(kind) {
 }
 
 function showError(error) {
+  if (error instanceof LanguageChanged) return;
   haptic("error");
   const text = error && error.message ? error.message : String(error);
   if (tg && tg.showAlert) tg.showAlert(text); else alert(text);
@@ -67,7 +109,7 @@ async function api(path, body) {
   let data = null;
   try { data = await response.json(); } catch (e) { /* empty body */ }
   if (!response.ok) {
-    throw new Error((data && data.error) || ("Ошибка " + response.status));
+    throw new Error((data && data.error) || t("Ошибка {status}", { status: response.status }));
   }
   return data;
 }
@@ -88,9 +130,13 @@ function renderSummary() {
   if (!state) return;
   const s = state.summary;
   const flag = (v) => (v ? "✅" : "❌");
-  summaryEl.textContent =
-    `${s.model} · сбор ${flag(s.collection_enabled)} · vision ${flag(s.vision_enabled)} · ` +
-    `web ${flag(s.web_search_enabled)} · guest ${flag(s.guest_mode_enabled)} · ${s.total_messages} сообщ.`;
+  summaryEl.textContent = t(
+    "{model} · сбор {collection} · vision {vision} · web {web} · guest {guest} · {total} сообщ.",
+    {
+      model: s.model, collection: flag(s.collection_enabled), vision: flag(s.vision_enabled),
+      web: flag(s.web_search_enabled), guest: flag(s.guest_mode_enabled), total: s.total_messages,
+    },
+  );
 }
 
 async function loadState() {
@@ -126,15 +172,32 @@ async function saveSetting(key, value, chatId) {
   const info = await api(settingPath(key, chatId), { value });
   if (info.scope === "global") replaceSetting(info);
   haptic("success");
-  toast("Сохранено");
+  if (key === UI_LANGUAGE_KEY) {
+    await applyLanguage();
+    toast(t("Сохранено"));
+    // The whole page is redrawn: the caller must not re-render the old row
+    throw new LanguageChanged();
+  }
+  toast(t("Сохранено"));
   return info;
 }
+
+/** Thrown after a language change so callers skip their own re-render. */
+class LanguageChanged extends Error {}
 
 async function resetSetting(key, chatId) {
   const info = await api(settingPath(key, chatId) + "/reset", {});
   if (info.scope === "global") replaceSetting(info);
   haptic("success");
-  toast(info.scope === "group" ? "Группа снова использует глобальное значение" : "Возвращено значение из .env");
+  const message = info.scope === "group"
+    ? t("Группа снова использует глобальное значение")
+    : t("Возвращено значение из .env");
+  if (key === UI_LANGUAGE_KEY) {
+    await applyLanguage();
+    toast(message);
+    throw new LanguageChanged();
+  }
+  toast(message);
   return info;
 }
 
@@ -147,7 +210,7 @@ function settingRow(info, chatId) {
 
   const title = h("div", {},
     h("span", { class: "label" }, info.label),
-    info.overridden ? h("span", { class: "badge" }, isGroup ? "своё" : "изменено") : null,
+    info.overridden ? h("span", { class: "badge" }, isGroup ? t("своё") : t("изменено")) : null,
   );
 
   if (info.kind === "text") {
@@ -180,7 +243,7 @@ function settingRow(info, chatId) {
       type: info.kind === "secret" ? "password" : isNumber ? "number" : "text",
       inputMode: info.kind === "float" ? "decimal" : isNumber ? "numeric" : undefined,
       step: info.kind === "float" ? "0.1" : isNumber ? "1" : undefined,
-      placeholder: info.kind === "secret" ? "Новый ключ" : "Своё значение",
+      placeholder: info.kind === "secret" ? t("Новый ключ") : t("Своё значение"),
       autocomplete: "off",
       value: info.kind === "secret" || info.value === null ? ""
         : Array.isArray(info.value) ? info.value.join(", ") : String(info.value),
@@ -188,7 +251,7 @@ function settingRow(info, chatId) {
     const save = h("button", { class: "btn" }, "OK");
     save.addEventListener("click", () => {
       if (!input.value.trim() && info.kind !== "url" && info.kind !== "list") {
-        showError(new Error("Введи значение"));
+        showError(new Error(t("Введи значение")));
         return;
       }
       run(save, () => saveSetting(info.key, input.value, chatId));
@@ -201,9 +264,11 @@ function settingRow(info, chatId) {
     row.append(h("button", {
       class: "link",
       onclick: (event) => run(event.currentTarget, () => resetSetting(info.key, chatId)),
-    }, isGroup ? `↩️ Как в глобальных (${info.default_display})` : `↩️ Сбросить к .env (${info.default_display})`));
+    }, isGroup
+      ? t("↩️ Как в глобальных ({value})", { value: info.default_display })
+      : t("↩️ Сбросить к .env ({value})", { value: info.default_display })));
   } else if (isGroup) {
-    row.append(h("div", { class: "help" }, "Как в глобальных настройках."));
+    row.append(h("div", { class: "help" }, t("Как в глобальных настройках.")));
   }
   return row;
 }
@@ -241,20 +306,20 @@ function personaEditor(info, chatId, onUpdate) {
   textarea.addEventListener("input", updateCounter);
   updateCounter();
 
-  const save = h("button", { class: "btn wide" }, isGroup ? "Сохранить персону группы" : "Сохранить персону");
+  const save = h("button", { class: "btn wide" }, isGroup ? t("Сохранить персону группы") : t("Сохранить персону"));
   save.addEventListener("click", () => busy(save, () => saveSetting(info.key, textarea.value, chatId))
     .then(onUpdate).catch(showError));
   const reset = info.overridden ? h("button", {
     class: "btn secondary wide",
     onclick: async (event) => {
-      const question = isGroup ? "Вернуть группе глобальную персону?" : "Вернуть стандартную персону?";
+      const question = isGroup ? t("Вернуть группе глобальную персону?") : t("Вернуть стандартную персону?");
       if (!(await confirmAction(question))) return;
       busy(event.currentTarget, () => resetSetting(info.key, chatId)).then(onUpdate).catch(showError);
     },
-  }, isGroup ? "↩️ Как в глобальных" : "↩️ Стандартная персона") : null;
+  }, isGroup ? t("↩️ Как в глобальных") : t("↩️ Стандартная персона")) : null;
 
   return h("div", {},
-    isGroup && !info.overridden ? h("div", { class: "help" }, "Сейчас как в глобальных настройках.") : null,
+    isGroup && !info.overridden ? h("div", { class: "help" }, t("Сейчас как в глобальных настройках.")) : null,
     textarea, counter, save, reset,
   );
 }
@@ -262,7 +327,8 @@ function personaEditor(info, chatId, onUpdate) {
 function renderPersona() {
   const info = personaInfo();
   view.replaceChildren(h("section", { class: "card" },
-    h("h2", {}, "🎭 Персона ", info.overridden ? h("span", { class: "badge" }, "своя") : h("span", { class: "muted" }, "(стандартная)")),
+    h("h2", {}, t("🎭 Персона") + " ",
+      info.overridden ? h("span", { class: "badge" }, t("своя")) : h("span", { class: "muted" }, t("(стандартная)"))),
     h("div", { class: "desc" }, info.help),
     personaEditor(info, null, () => renderPersona()),
   ));
@@ -273,12 +339,12 @@ function renderPersona() {
 async function renderGroups() {
   const groups = await api("groups");
   if (!groups.length) {
-    view.replaceChildren(h("section", { class: "card" }, h("p", { class: "muted" }, "Нет зарегистрированных групп.")));
+    view.replaceChildren(h("section", { class: "card" }, h("p", { class: "muted" }, t("Нет зарегистрированных групп."))));
     return;
   }
   view.replaceChildren(h("section", { class: "card" },
-    h("h2", {}, "👥 Группы"),
-    h("div", { class: "desc" }, "Выключенный бот не собирает сообщения и не отвечает в группе."),
+    h("h2", {}, t("👥 Группы")),
+    h("div", { class: "desc" }, t("Выключенный бот не собирает сообщения и не отвечает в группе.")),
     groups.map((group) => {
       const input = h("input", { type: "checkbox", checked: group.enabled });
       input.addEventListener("change", () => {
@@ -291,18 +357,19 @@ async function renderGroups() {
       const settings = h("button", {
         class: "link",
         onclick: () => openGroupSettings(group.chat_id).catch(showError),
-      }, "🎛 Настройки группы" + (group.overridden ? ` · своих: ${group.overridden}` : ""));
-      const leave = h("button", { class: "link danger-link" }, "🚪 Покинуть группу");
+      }, t("🎛 Настройки группы") + (group.overridden ? t(" · своих: {count}", { count: group.overridden }) : ""));
+      const leave = h("button", { class: "link danger-link" }, t("🚪 Покинуть группу"));
       leave.addEventListener("click", async () => {
-        const question = `Выйти из «${group.title}»? Бот напишет прощание и удалит сообщения группы из базы.`;
+        const question = t("Выйти из «{title}»? Бот напишет прощание и удалит сообщения группы из базы.",
+          { title: group.title });
         if (!(await confirmAction(question))) return;
         busy(leave, () => api(`groups/${group.chat_id}/leave`, { confirm: true }))
-          .then(() => { haptic("success"); toast("Бот покинул группу"); return renderGroups(); })
+          .then(() => { haptic("success"); toast(t("Бот покинул группу")); return renderGroups(); })
           .catch(showError);
       });
       return h("div", { class: "row" },
         h("div", { class: "row-head" },
-          h("div", {}, h("div", { class: "label" }, group.title), h("div", { class: "value" }, `${group.messages} сообщ. · ${group.chat_id}`)),
+          h("div", {}, h("div", { class: "label" }, group.title), h("div", { class: "value" }, t("{count} сообщ. · {chat_id}", { count: group.messages, chat_id: group.chat_id }))),
           h("label", { class: "switch" }, input, h("span")),
         ),
         settings,
@@ -325,20 +392,22 @@ async function openGroupSettings(chatId) {
   const resetAll = data.overridden ? h("button", {
     class: "btn danger wide",
     onclick: async (event) => {
-      if (!(await confirmAction(`Сбросить все настройки «${data.title}»? Группа снова будет работать по глобальным.`))) return;
+      const question = t("Сбросить все настройки «{title}»? Группа снова будет работать по глобальным.",
+        { title: data.title });
+      if (!(await confirmAction(question))) return;
       busy(event.currentTarget, () => api(`groups/${chatId}/settings_reset`, { confirm: true }))
-        .then(() => { haptic("success"); toast("Настройки группы сброшены"); return openGroupSettings(chatId); })
+        .then(() => { haptic("success"); toast(t("Настройки группы сброшены")); return openGroupSettings(chatId); })
         .catch(showError);
     },
-  }, "♻️ Сбросить все настройки группы") : null;
+  }, t("♻️ Сбросить все настройки группы")) : null;
 
   view.replaceChildren(
-    h("button", { class: "link back-link", onclick: backToGroups }, "← Все группы"),
+    h("button", { class: "link back-link", onclick: backToGroups }, t("← Все группы")),
     h("section", { class: "card" },
       h("h2", {}, "🎛 " + data.title),
       h("div", { class: "desc" },
-        "Действуют только в этой группе. Что не задано здесь, берётся из глобальных настроек. " +
-        (data.overridden ? `Своих значений: ${data.overridden}.` : "Своих значений пока нет.")),
+        t("Действуют только в этой группе. Что не задано здесь, берётся из глобальных настроек.") + " " +
+        (data.overridden ? t("Своих значений: {count}.", { count: data.overridden }) : t("Своих значений пока нет."))),
       resetAll,
     ),
     ...data.sections.map((section) => h("section", { class: "card" },
@@ -353,7 +422,7 @@ async function openGroupSettings(chatId) {
 
 async function renderAnalyze() {
   const groups = await api("groups");
-  const chats = [{ id: "all", title: "Все чаты", messages: groups.reduce((sum, g) => sum + g.messages, 0) }]
+  const chats = [{ id: "all", title: t("Все чаты"), messages: groups.reduce((sum, g) => sum + g.messages, 0) }]
     .concat(groups.filter((g) => g.messages > 0).map((g) => ({ id: g.chat_id, title: g.title, messages: g.messages })));
   let chat = chats.length > 1 ? chats[1].id : "all";
   let hours = PERIODS.includes(state.summary.analysis_period_hours) ? state.summary.analysis_period_hours : 24;
@@ -368,26 +437,27 @@ async function renderAnalyze() {
     hourChips.replaceChildren(...PERIODS.map((p) => h("button", {
       class: "chip" + (p === hours ? " current" : ""),
       onclick: () => { hours = p; drawChips(); },
-    }, `${p} ч`)));
+    }, t("{hours} ч", { hours: p }))));
   };
   drawChips();
 
-  const start = h("button", { class: "btn wide" }, "📊 Запустить анализ");
+  const start = h("button", { class: "btn wide" }, t("📊 Запустить анализ"));
   start.addEventListener("click", () => busy(start, () => api("analyze", { chat, hours }))
-    .then(() => { haptic("success"); toast("Анализ запущен, результат придёт в чат с ботом"); })
+    .then(() => { haptic("success"); toast(t("Анализ запущен, результат придёт в чат с ботом")); })
     .catch(showError));
 
   view.replaceChildren(h("section", { class: "card" },
-    h("h2", {}, "📊 Анализ"),
-    h("div", { class: "desc" }, "Чат"), chatChips,
-    h("div", { class: "desc", style: "margin-top:10px" }, "Период"), hourChips,
+    h("h2", {}, t("📊 Анализ")),
+    h("div", { class: "desc" }, t("Чат")), chatChips,
+    h("div", { class: "desc", style: "margin-top:10px" }, t("Период")), hourChips,
     start,
   ));
 }
 
 // ------------------------------------------------------------------ people
 
-const GENDERS = [["f", "♀ Женский"], ["m", "♂ Мужской"], [null, "Не задан"]];
+// Labels are source strings (marked with N_), translated when drawn
+const GENDERS = [["f", N_("♀ Женский")], ["m", N_("♂ Мужской")], [null, N_("Не задан")]];
 const GENDER_ICON = { f: "♀", m: "♂" };
 const PEOPLE_LIMIT = 60;
 let peopleQuery = "";
@@ -401,7 +471,7 @@ function personMatches(person, needle) {
 function personMeta(person) {
   const parts = [];
   if (person.gender) parts.push(GENDER_ICON[person.gender]);
-  parts.push(`${person.message_count} сообщ.`);
+  parts.push(t("{count} сообщ.", { count: person.message_count }));
   if (person.aliases.length) parts.push(person.aliases.join(", "));
   return parts.join(" · ");
 }
@@ -435,7 +505,7 @@ async function renderPeople() {
   const { people } = await api("people");
   const search = h("input", {
     type: "search", value: peopleQuery, autocomplete: "off",
-    placeholder: "@username, имя, алиас или id",
+    placeholder: t("@username, имя, алиас или id"),
   });
   const list = h("div");
   const drawList = () => {
@@ -450,14 +520,14 @@ async function renderPeople() {
       h("div", { class: "value" }, personMeta(person)),
     ));
     if (found.length > PEOPLE_LIMIT) {
-      rows.push(h("div", { class: "row muted" }, `И ещё ${found.length - PEOPLE_LIMIT} — уточни поиск.`));
+      rows.push(h("div", { class: "row muted" }, t("И ещё {count} — уточни поиск.", { count: found.length - PEOPLE_LIMIT })));
     }
     if (!found.length) {
       const ref = search.value.trim();
       const canResolve = /^@\w+$/.test(ref) || /^-?\d+$/.test(ref);
-      rows.push(h("div", { class: "row muted" }, "Никого не нашлось."));
+      rows.push(h("div", { class: "row muted" }, t("Никого не нашлось.")));
       if (canResolve) {
-        rows.push(h("button", { class: "btn wide", onclick: () => resolveAndOpen(ref) }, `Открыть ${ref}`));
+        rows.push(h("button", { class: "btn wide", onclick: () => resolveAndOpen(ref) }, t("Открыть {ref}", { ref })));
       }
     }
     list.replaceChildren(...rows);
@@ -472,9 +542,9 @@ async function renderPeople() {
 
   view.replaceChildren(
     h("section", { class: "card" },
-      h("h2", {}, `🏷 Люди (${people.length})`),
-      h("div", { class: "desc" }, "Алиасы помогают боту понять, о ком речь, пол — правильно склонять. " +
-        "Найди человека по имени, @username, алиасу или id и нажми на него."),
+      h("h2", {}, t("🏷 Люди ({count})", { count: people.length })),
+      h("div", { class: "desc" }, t("Алиасы помогают боту понять, о ком речь, пол — правильно склонять. " +
+        "Найди человека по имени, @username, алиасу или id и нажми на него.")),
       h("div", { class: "input-row" }, search),
       list,
     ),
@@ -501,46 +571,46 @@ function openPerson(person) {
   const genders = h("div", { class: "chips" }, GENDERS.map(([value, label]) => h("button", {
     class: "chip" + (person.gender === value ? " current" : ""),
     disabled: person.gender === value,
-    onclick: (event) => busy(event.currentTarget, () => update(api(base + "gender", { gender: value }), "Пол сохранён")),
-  }, label)));
+    onclick: (event) => busy(event.currentTarget, () => update(api(base + "gender", { gender: value }), t("Пол сохранён"))),
+  }, t(label))));
 
   const aliases = person.aliases.length
     ? h("div", { class: "chips" }, person.aliases.map((alias) => h("button", {
       class: "chip removable",
-      title: "Удалить",
+      title: t("Удалить"),
       onclick: (event) => busy(event.currentTarget,
-        () => update(api(base + "aliases/remove", { alias }), `Удалён «${alias}»`)),
+        () => update(api(base + "aliases/remove", { alias }), t("Удалён «{alias}»", { alias }))),
     }, alias, h("span", { class: "x" }, "✕"))))
-    : h("div", { class: "muted" }, "Алиасов нет.");
+    : h("div", { class: "muted" }, t("Алиасов нет."));
 
-  const input = h("input", { type: "text", placeholder: "Катя, Кети, Катюха", autocomplete: "off" });
-  const add = h("button", { class: "btn" }, "Добавить");
+  const input = h("input", { type: "text", placeholder: t("Алиса, Элис, Лиса"), autocomplete: "off" });
+  const add = h("button", { class: "btn" }, t("Добавить"));
   add.addEventListener("click", () => {
-    if (!input.value.trim()) { showError(new Error("Введи алиасы через запятую")); return; }
-    busy(add, () => update(api(base + "aliases", { aliases: input.value }), "Алиасы сохранены"));
+    if (!input.value.trim()) { showError(new Error(t("Введи алиасы через запятую"))); return; }
+    busy(add, () => update(api(base + "aliases", { aliases: input.value }), t("Алиасы сохранены")));
   });
   input.addEventListener("keydown", (event) => { if (event.key === "Enter") add.click(); });
 
   const clear = person.aliases.length ? h("button", {
     class: "link danger-link",
     onclick: async () => {
-      if (!(await confirmAction(`Удалить все алиасы ${person.name}?`))) return;
-      update(api(base + "aliases/clear", {}), "Алиасы удалены");
+      if (!(await confirmAction(t("Удалить все алиасы {name}?", { name: person.name })))) return;
+      update(api(base + "aliases/clear", {}), t("Алиасы удалены"));
     },
-  }, "🧹 Удалить все алиасы") : null;
+  }, t("🧹 Удалить все алиасы")) : null;
 
-  const meta = [`ID ${person.user_id}`, `${person.message_count} сообщ.`];
-  if (person.last_seen) meta.push(`последнее ${person.last_seen}`);
+  const meta = [`ID ${person.user_id}`, t("{count} сообщ.", { count: person.message_count })];
+  if (person.last_seen) meta.push(t("последнее {date}", { date: person.last_seen }));
 
   view.replaceChildren(
-    h("button", { class: "link back-link", onclick: backToPeople }, "← Все люди"),
+    h("button", { class: "link back-link", onclick: backToPeople }, t("← Все люди")),
     h("section", { class: "card" },
       h("h2", {}, "👤 " + person.name),
       h("div", { class: "desc" }, meta.join(" · ")),
-      h("div", { class: "row" }, h("div", { class: "label" }, "Пол"), genders),
+      h("div", { class: "row" }, h("div", { class: "label" }, t("Пол")), genders),
       h("div", { class: "row" },
-        h("div", { class: "label" }, "Алиасы"),
-        h("div", { class: "help" }, "Имена и прозвища, которыми человека называют в чате. Нажми на алиас, чтобы удалить."),
+        h("div", { class: "label" }, t("Алиасы")),
+        h("div", { class: "help" }, t("Имена и прозвища, которыми человека называют в чате. Нажми на алиас, чтобы удалить.")),
         aliases,
         h("div", { class: "input-row" }, input, add),
         clear,
@@ -556,14 +626,14 @@ async function renderStats() {
   const line = (label, value) => h("div", { class: "row row-head" }, h("span", {}, label), h("span", { class: "value" }, value));
   view.replaceChildren(
     h("section", { class: "card" },
-      h("h2", {}, "📈 База"),
-      line("Сообщений", stats.total_messages),
-      stats.oldest_message ? line("Самое старое", stats.oldest_message) : null,
-      stats.newest_message ? line("Самое новое", stats.newest_message) : null,
-      line("Записей в кеше анализа", stats.cache_entries),
+      h("h2", {}, t("📈 База")),
+      line(t("Сообщений"), stats.total_messages),
+      stats.oldest_message ? line(t("Самое старое"), stats.oldest_message) : null,
+      stats.newest_message ? line(t("Самое новое"), stats.newest_message) : null,
+      line(t("Записей в кеше анализа"), stats.cache_entries),
     ),
     stats.chats.length ? h("section", { class: "card" },
-      h("h2", {}, "По чатам"),
+      h("h2", {}, t("По чатам")),
       stats.chats.map((c) => line(c.title, c.messages)),
     ) : null,
     maintenanceCard(),
@@ -571,24 +641,24 @@ async function renderStats() {
 }
 
 function maintenanceCard() {
-  const stickers = h("button", { class: "btn secondary wide" }, "🧹 Очистить кеш стикеров и GIF");
+  const stickers = h("button", { class: "btn secondary wide" }, t("🧹 Очистить кеш стикеров и GIF"));
   stickers.addEventListener("click", () => busy(stickers, () => api("maintenance/clear_sticker_cache", {}))
-    .then((data) => { haptic("success"); toast(`Кеш очищен, записей: ${data.cleared}`); })
+    .then((data) => { haptic("success"); toast(t("Кеш очищен, записей: {count}", { count: data.cleared })); })
     .catch(showError));
 
-  const clearDb = h("button", { class: "btn danger wide" }, "🗑 Очистить базу");
+  const clearDb = h("button", { class: "btn danger wide" }, t("🗑 Очистить базу"));
   clearDb.addEventListener("click", async () => {
-    const question = "Удалить все сохранённые сообщения и кеш анализа? " +
-      "Настройки, группы, алиасы и полы останутся. Действие необратимо.";
+    const question = t("Удалить все сохранённые сообщения и кеш анализа? " +
+      "Настройки, группы, алиасы и полы останутся. Действие необратимо.");
     if (!(await confirmAction(question))) return;
     busy(clearDb, () => api("maintenance/clear_db", { confirm: true }))
-      .then(() => { haptic("success"); toast("База очищена"); return Promise.all([renderStats(), loadState()]); })
+      .then(() => { haptic("success"); toast(t("База очищена")); return Promise.all([renderStats(), loadState()]); })
       .catch(showError);
   });
 
   return h("section", { class: "card" },
-    h("h2", {}, "🛠 Обслуживание"),
-    h("div", { class: "desc" }, "Кеш стикеров хранит описания стикеров и GIF, чтобы не распознавать их повторно."),
+    h("h2", {}, t("🛠 Обслуживание")),
+    h("div", { class: "desc" }, t("Кеш стикеров хранит описания стикеров и GIF, чтобы не распознавать их повторно.")),
     stickers, clearDb,
   );
 }
@@ -625,12 +695,18 @@ document.getElementById("tabs").addEventListener("click", (event) => {
 async function init() {
   if (!tg || !tg.initData) {
     summaryEl.textContent = "";
-    view.replaceChildren(h("section", { class: "card" }, h("p", {}, "Открой админку из Telegram: кнопка «Mini App» в панели /admin.")));
+    view.replaceChildren(h("section", { class: "card" }, h("p", {}, t("Открой админку из Telegram: кнопка «Mini App» в панели /admin."))));
     return;
   }
   tg.ready();
   tg.expand();
   try {
+    try {
+      await loadI18n();
+    } catch (error) {
+      // Texts stay Russian; the next request shows the real error
+      console.warn("i18n", error);
+    }
     await loadState();
     // t.me/<bot>?startapp=g<chat_id> from the group panel opens that group's settings
     const start = (tg.initDataUnsafe && tg.initDataUnsafe.start_param) || "";

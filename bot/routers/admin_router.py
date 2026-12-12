@@ -27,6 +27,7 @@ from services.alias_service import (
 from config.settings import Config
 from utils.user_display import get_user_display_name
 from utils.chat_members import make_member_check
+from utils.i18n import LANG_RU, lang_for, tr
 
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,8 @@ def create_admin_router(config: Config) -> Router:
         message: Message,
         analysis_service: AnalysisService,
         message_service: MessageService,
-        config: Config
+        config: Config,
+        settings_service=None,
     ):
         """
         Handle /analyze command to analyze messages.
@@ -59,16 +61,22 @@ def create_admin_router(config: Config) -> Router:
             /analyze - Analyze messages from default period
             /analyze 12 - Analyze messages from last 12 hours
         """
+        # Replies in a group are seen by everyone: only the private chat follows
+        # the interface language
+        if message.chat.type == ChatType.PRIVATE:
+            lang = lang_for(settings_service, message.from_user)
+        else:
+            lang = LANG_RU
         try:
             hours: Optional[int] = None
             if message.text and len(message.text.split()) > 1:
                 try:
                     hours = int(message.text.split()[1])
                     if hours <= 0 or hours > 24:
-                        await message.answer("❌ Период должен быть положительным числом от 1 до 24.")
+                        await message.answer(tr("❌ Период должен быть положительным числом от 1 до 24.", lang))
                         return
                 except ValueError:
-                    await message.answer("❌ Неверный формат. Используй: /analyze [часы]")
+                    await message.answer(tr("❌ Неверный формат. Используй: /analyze [часы]", lang))
                     return
             
             logger.info(
@@ -108,7 +116,7 @@ def create_admin_router(config: Config) -> Router:
             # Private chat - show chat selection
             available_chats = await message_service.get_available_chats()
             if not available_chats:
-                await message.answer("❌ Нет доступных чатов с сообщениями.")
+                await message.answer(tr("❌ Нет доступных чатов с сообщениями.", lang))
                 return
             
             period = hours or config.analysis_period_hours
@@ -122,7 +130,8 @@ def create_admin_router(config: Config) -> Router:
                     chat_title = f"Chat {chat_id}"
                 keyboard_buttons.append([
                     InlineKeyboardButton(
-                        text=f"{chat_title} ({chat['message_count']} сообщ.)",
+                        text=tr("{title} ({count} сообщ.)", lang,
+                                title=chat_title, count=chat["message_count"]),
                         callback_data=f"analyze:{chat_id}:{period}"
                     )
                 ])
@@ -130,13 +139,13 @@ def create_admin_router(config: Config) -> Router:
             total_messages = sum(chat["message_count"] for chat in available_chats)
             keyboard_buttons.append([
                 InlineKeyboardButton(
-                    text=f"📊 Все чаты ({total_messages} сообщ.)",
+                    text=tr("📊 Все чаты ({count} сообщ.)", lang, count=total_messages),
                     callback_data=f"analyze:all:{period}"
                 )
             ])
             
             await message.answer(
-                "Выбери чат для анализа:",
+                tr("Выбери чат для анализа:", lang),
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard_buttons)
             )
                 
@@ -146,13 +155,14 @@ def create_admin_router(config: Config) -> Router:
                 extra={"admin_id": message.from_user.id if message.from_user else None},
                 exc_info=True
             )
-            await message.answer("❌ Произошла ошибка при выполнении команды.")
+            await message.answer(tr("❌ Произошла ошибка при выполнении команды.", lang))
     
     @router.callback_query(lambda c: c.data and c.data.startswith("analyze:"))
     async def callback_analyze_chat(
         callback: CallbackQuery,
         analysis_service: AnalysisService,
-        config: Config
+        config: Config,
+        settings_service=None,
     ):
         """
         Handle callback from chat selection for analysis.
@@ -162,6 +172,7 @@ def create_admin_router(config: Config) -> Router:
         if callback.from_user is None or callback.from_user.id != config.admin_id:
             await callback.answer()
             return
+        lang = lang_for(settings_service, callback.from_user)
         try:
             _, chat_id_str, hours_str = callback.data.split(":")
             hours = int(hours_str)
@@ -198,7 +209,7 @@ def create_admin_router(config: Config) -> Router:
                 logger.error(f"Analysis failed: {e}", exc_info=True)
                 await callback.bot.send_message(
                     callback.from_user.id,
-                    "❌ Ошибка при анализе сообщений. Проверь логи для деталей."
+                    tr("❌ Ошибка при анализе сообщений. Проверь логи для деталей.", lang)
                 )
                 
         except Exception as e:
@@ -208,7 +219,7 @@ def create_admin_router(config: Config) -> Router:
                 exc_info=True
             )
             try:
-                await callback.answer("❌ Произошла ошибка", show_alert=True)
+                await callback.answer(tr("❌ Произошла ошибка", lang), show_alert=True)
             except Exception:
                 pass
 
@@ -331,12 +342,12 @@ def create_admin_router(config: Config) -> Router:
 
     @router.message(Command("set_alias"), admin_filter)
     async def cmd_set_alias(message: Message, command: CommandObject, alias_service: AliasService):
-        """Add aliases: /set_alias @username Катя, Кети (or as a reply in a group)."""
+        """Add aliases: /set_alias @username Алиса, Элис (or as a reply in a group)."""
         await _run_alias_command(message, command, alias_service, ACTION_ADD)
 
     @router.message(Command("del_alias"), admin_filter)
     async def cmd_del_alias(message: Message, command: CommandObject, alias_service: AliasService):
-        """Remove given aliases: /del_alias @username Кети (or as a reply in a group)."""
+        """Remove given aliases: /del_alias @username Элис (or as a reply in a group)."""
         await _run_alias_command(message, command, alias_service, ACTION_REMOVE)
 
     @router.message(Command("clear_alias"), admin_filter)

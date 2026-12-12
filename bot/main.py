@@ -35,7 +35,8 @@ from services.settings_service import SettingsService, SettingsTargets
 from openai_client.client import OpenAIClient
 from utils.cache_manager import CacheManager
 from utils.debounce_manager import DebounceManager
-from bot.commands import set_all_commands
+from bot.commands import set_admin_commands, set_all_commands
+from utils.i18n import UI_LANGUAGE_KEY, resolve_lang, tr, ui_language_setting
 from bot.panel import create_panel_router
 from bot.routers.migration_router import router as migration_router
 from bot.routers.message_router import router as message_router
@@ -253,10 +254,39 @@ async def main() -> None:
         # Command menus (best effort: the bot works without them)
         try:
             groups = await admin_service.get_all_groups()
-            await set_all_commands(bot, config.admin_id, [g.chat_id for g in groups])
+            await set_all_commands(
+                bot, config.admin_id, [g.chat_id for g in groups],
+                ui_language_setting(settings_service),
+            )
             logger.info("Bot commands registered")
         except Exception as e:
             logger.warning(f"Failed to register bot commands: {e}")
+        
+        async def set_menu_button() -> None:
+            """Mini App button next to the input field, only in the admin's chat."""
+            # The bot cannot know the admin's app language here: auto means Russian
+            lang = resolve_lang(ui_language_setting(settings_service))
+            await bot.set_chat_menu_button(
+                chat_id=config.admin_id,
+                menu_button=MenuButtonWebApp(
+                    text=tr("Админка", lang), web_app=WebAppInfo(url=config.webapp_url),
+                ),
+            )
+        
+        async def on_setting_changed(key: str) -> None:
+            """A new interface language also changes the admin's menus."""
+            if key != UI_LANGUAGE_KEY:
+                return
+            groups = await admin_service.get_all_groups()
+            await set_admin_commands(
+                bot, config.admin_id, [g.chat_id for g in groups],
+                ui_language_setting(settings_service),
+            )
+            if config.webapp_url:
+                await set_menu_button()
+            logger.info("Admin menus updated for the new interface language")
+        
+        settings_service.add_listener(on_setting_changed)
         
         # Admin Mini App (served behind an HTTPS reverse proxy)
         webapp_runner = None
@@ -276,11 +306,7 @@ async def main() -> None:
                 port=config.webapp_port,
             )
             try:
-                # Menu button next to the input field, only in the admin's chat
-                await bot.set_chat_menu_button(
-                    chat_id=config.admin_id,
-                    menu_button=MenuButtonWebApp(text="Админка", web_app=WebAppInfo(url=config.webapp_url)),
-                )
+                await set_menu_button()
             except Exception as e:
                 logger.warning(f"Failed to set the Mini App menu button: {e}")
         

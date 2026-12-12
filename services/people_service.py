@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Dict, Iterable, List, Optional
 
 from services.alias_service import MAX_ALIAS_LENGTH, MAX_ALIASES_PER_USER, parse_aliases
+from utils.i18n import LocalizedError
 
 
 logger = logging.getLogger(__name__)
@@ -112,16 +113,22 @@ class PeopleService:
         """
         new = parse_aliases(text)
         if not new:
-            raise ValueError("Не указаны алиасы.")
+            raise LocalizedError("Не указаны алиасы.")
         too_long = [a for a in new if len(a) > MAX_ALIAS_LENGTH]
         if too_long:
-            raise ValueError(f"Слишком длинный алиас (больше {MAX_ALIAS_LENGTH} символов): {too_long[0]}")
+            raise LocalizedError(
+                "Слишком длинный алиас (больше {limit} символов): {alias}",
+                limit=MAX_ALIAS_LENGTH, alias=too_long[0],
+            )
         person = await self.get(user_id)
         current_keys = {a.casefold() for a in person["aliases"]}
         added = [a for a in new if a.casefold() not in current_keys]
         updated = person["aliases"] + added
         if len(updated) > MAX_ALIASES_PER_USER:
-            raise ValueError(f"Слишком много алиасов: максимум {MAX_ALIASES_PER_USER} на пользователя.")
+            raise LocalizedError(
+                "Слишком много алиасов: максимум {limit} на пользователя.",
+                limit=MAX_ALIASES_PER_USER,
+            )
         if added:
             await self.alias_repository.set(user_id, updated, self._storage_name(person["name"]))
             logger.info("User aliases added", extra={"user_id": user_id, "added": len(added)})
@@ -148,7 +155,7 @@ class PeopleService:
     async def set_gender(self, user_id: int, gender: Optional[str]) -> Dict:
         """Set 'f' / 'm', or None to clear."""
         if gender is not None and gender not in GENDERS:
-            raise ValueError("Пол: f, m или пусто.")
+            raise LocalizedError("Пол: f, m или пусто.")
         person = await self.get(user_id)
         if gender is None:
             await self.gender_repository.delete(user_id)

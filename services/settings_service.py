@@ -13,9 +13,10 @@ a group without an override uses the global value.
 """
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from config.settings import Config
+from utils.i18n import LANG_AUTO, LANG_RU, UI_LANGUAGE_KEY, LocalizedError, tr
 
 
 logger = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ SECTIONS: List[Section] = [
     Section("guest", "👤 Guest Mode", "Ответы в чатах, где бота нет."),
     Section("persona", "🎭 Персона", "Роль и стиль бота в системных промптах."),
     Section("data", "🗄 Данные", "Сбор и хранение сообщений."),
+    Section("interface", "🌍 Язык", "Язык панели, Mini App и меню команд админа."),
 ]
 
 _REASONING_CHOICES = (
@@ -326,8 +328,7 @@ SETTINGS: List[SettingSpec] = [
         key="persona", label="Персона", section="persona", kind=KIND_TEXT,
         getter=lambda t: t.openai_client.get_persona(),
         setter=lambda t, v: t.openai_client.set_persona(v),
-        help="Кто бот, как шутит, насколько дерзок, что запрещено. "
-             "Правила формата и длины ответов остаются прежними.",
+        help="Характер и стиль бота. Формат и длина ответов не меняются.",
         per_group=True,
     ),
     # --- Data ---
@@ -343,6 +344,16 @@ SETTINGS: List[SettingSpec] = [
         setter=_set_attr("message_service", "storage_period_hours"),
         help="Сообщения старше этого срока удаляются при очистке.",
         unit="ч", presets=(72, 168, 336, 720), min_value=1, max_value=24 * 365,
+    ),
+    # --- Interface ---
+    SettingSpec(
+        key=UI_LANGUAGE_KEY, label="Язык интерфейса", section="interface", kind=KIND_CHOICE,
+        getter=lambda t: getattr(t.config, "ui_language", LANG_AUTO) or LANG_AUTO,
+        setter=_set_attr("config", "ui_language"),
+        help="Язык панели /admin, панели в группах, Mini App и меню команд админа. "
+             "Авто — как в Telegram (русский для русского интерфейса, иначе английский). "
+             "Ответы бота в чатах не меняются.",
+        choices=((LANG_AUTO, "Авто"), ("ru", "Русский"), ("en", "English")),
     ),
 ]
 
@@ -397,12 +408,14 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
             return True
         if text in _FALSE_WORDS:
             return False
-        raise ValueError("Нужно значение вкл или выкл.")
+        raise LocalizedError("Нужно значение вкл или выкл.")
 
     if kind in (KIND_INT, KIND_FLOAT):
-        error = "Нужно целое число." if kind == KIND_INT else "Нужно число, например 0.8."
+        error = LocalizedError(
+            "Нужно целое число." if kind == KIND_INT else "Нужно число, например 0.8."
+        )
         if isinstance(value, bool):
-            raise ValueError(error)
+            raise error
         try:
             if kind == KIND_FLOAT:
                 number = float(str(value).strip().replace(",", "."))
@@ -415,18 +428,18 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
             else:
                 number = int(str(value).strip())
         except (TypeError, ValueError):
-            raise ValueError(error)
+            raise error
         if spec.min_value is not None and number < spec.min_value:
-            raise ValueError(f"Минимум: {_format_number(spec.min_value)}.")
+            raise LocalizedError("Минимум: {value}.", value=_format_number(spec.min_value))
         if spec.max_value is not None and number > spec.max_value:
-            raise ValueError(f"Максимум: {_format_number(spec.max_value)}.")
+            raise LocalizedError("Максимум: {value}.", value=_format_number(spec.max_value))
         return number
 
     if kind == KIND_CHOICE:
         text = str(value).strip().lower()
         allowed = [choice for choice, _ in spec.choices]
         if text not in allowed:
-            raise ValueError("Допустимые значения: " + ", ".join(allowed) + ".")
+            raise LocalizedError("Допустимые значения: {values}.", values=", ".join(allowed))
         return text
 
     if kind == KIND_URL:
@@ -434,9 +447,9 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
         if text.lower() in _EMPTY_WORDS:
             return ""
         if not (text.startswith("http://") or text.startswith("https://")):
-            raise ValueError("URL должен начинаться с http:// или https://.")
+            raise LocalizedError("URL должен начинаться с http:// или https://.")
         if len(text) > MAX_STR_LENGTH or any(ch.isspace() for ch in text):
-            raise ValueError("Некорректный URL.")
+            raise LocalizedError("Некорректный URL.")
         return text.rstrip("/")
 
     if kind == KIND_LIST:
@@ -453,17 +466,18 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
 
     text = str(value or "").strip()
     if not text:
-        raise ValueError("Значение не может быть пустым.")
+        raise LocalizedError("Значение не может быть пустым.")
     if kind in (KIND_STR, KIND_SECRET):
         if len(text) > MAX_STR_LENGTH:
-            raise ValueError(f"Слишком длинно, максимум {MAX_STR_LENGTH} символов.")
+            raise LocalizedError("Слишком длинно, максимум {limit} символов.", limit=MAX_STR_LENGTH)
         if any(ch.isspace() for ch in text):
-            raise ValueError("Значение не должно содержать пробелов.")
+            raise LocalizedError("Значение не должно содержать пробелов.")
         return text
     if kind == KIND_TEXT:
         if len(text) > MAX_PERSONA_LENGTH:
-            raise ValueError(
-                f"Слишком длинно: {len(text)} символов, максимум {MAX_PERSONA_LENGTH}."
+            raise LocalizedError(
+                "Слишком длинно: {length} символов, максимум {limit}.",
+                length=len(text), limit=MAX_PERSONA_LENGTH,
             )
         return text
     raise ValueError(f"Unknown setting kind: {kind}")
@@ -489,24 +503,28 @@ def from_db(spec: SettingSpec, raw: str) -> Any:
     return coerce(spec, raw)
 
 
-def display_value(spec: SettingSpec, value: Any) -> str:
-    """Human-readable value for the admin UI (plain text)."""
+def display_value(spec: SettingSpec, value: Any, lang: str = LANG_RU) -> str:
+    """Human-readable value for the admin UI (plain text) in the given language."""
     kind = spec.kind
     if kind == KIND_BOOL:
-        return "вкл" if value else "выкл"
+        return tr("вкл" if value else "выкл", lang)
     if kind == KIND_SECRET:
         from openai_client.client import OpenAIClient
         return OpenAIClient.mask_api_key(value)
     if kind == KIND_URL:
-        return value or "стандартный OpenAI"
+        return value or tr("стандартный OpenAI", lang)
     if kind == KIND_LIST:
-        return ", ".join(value) if value else "без ограничений"
+        return ", ".join(value) if value else tr("без ограничений", lang)
     if kind == KIND_FLOAT:
         return _format_number(float(value))
     if kind == KIND_TEXT:
-        return f"{len(value or '')} симв."
+        return tr("{count} симв.", lang, count=len(value or ""))
+    if kind == KIND_CHOICE:
+        labels = dict(spec.choices)
+        if value in labels:
+            return tr(labels[value], lang)
     text = str(value)
-    return f"{text} {spec.unit}" if spec.unit else text
+    return f"{text} {tr(spec.unit, lang)}" if spec.unit else text
 
 
 # ---------------------------------------------------------------------- #
@@ -536,6 +554,19 @@ class SettingsService:
         self._overridden: set = set()
         # Per-group overrides: {chat_id: {key: typed value}}
         self._groups: Dict[int, Dict[str, Any]] = {}
+        # Async callbacks called with the key after a global value changes
+        self._listeners: List[Callable[[str], Awaitable[None]]] = []
+
+    def add_listener(self, callback: Callable[[str], Awaitable[None]]) -> None:
+        """Call ``await callback(key)`` after a global setting is changed or reset."""
+        self._listeners.append(callback)
+
+    async def _notify(self, key: str) -> None:
+        for callback in self._listeners:
+            try:
+                await callback(key)
+            except Exception as e:
+                logger.error(f"Setting listener failed for {key}: {e}", exc_info=True)
 
     async def load_all(self) -> None:
         """Apply values saved in the DB on top of the .env defaults."""
@@ -591,9 +622,9 @@ class SettingsService:
         """Spec of a setting that may be changed for a group, or ValueError."""
         spec = get_spec(key)
         if not spec.per_group:
-            raise ValueError("Эта настройка общая для всех групп.")
+            raise LocalizedError("Эта настройка общая для всех групп.")
         if self.group_repository is None:
-            raise ValueError("Настройки групп недоступны.")
+            raise LocalizedError("Настройки групп недоступны.")
         return spec
 
     # ------------------------------------------------------------------ #
@@ -624,9 +655,9 @@ class SettingsService:
             return key in self._groups.get(chat_id, {})
         return key in self._overridden
 
-    def display(self, key: str, chat_id: Optional[int] = None) -> str:
+    def display(self, key: str, chat_id: Optional[int] = None, lang: str = LANG_RU) -> str:
         spec = get_spec(key)
-        return display_value(spec, self.get(key, chat_id))
+        return display_value(spec, self.get(key, chat_id), lang)
 
     def group_overrides(self, chat_id: Optional[int]) -> Dict[str, Any]:
         """Copy of the group's overrides {key: typed value}; empty when none."""
@@ -667,6 +698,7 @@ class SettingsService:
             "Setting changed",
             extra={"key": key, "value": display_value(spec, typed)},
         )
+        await self._notify(key)
         return typed
 
     async def _set_for_group(self, key: str, value: Any, chat_id: int) -> Any:
@@ -708,6 +740,7 @@ class SettingsService:
         spec.setter(self.targets, default)
         self._overridden.discard(key)
         logger.info("Setting reset to default", extra={"key": key})
+        await self._notify(key)
         return default
 
     async def reset_group(self, chat_id: int) -> int:
@@ -737,43 +770,50 @@ class SettingsService:
     # UI helpers                                                         #
     # ------------------------------------------------------------------ #
 
-    def describe(self, key: str, chat_id: Optional[int] = None) -> Dict[str, Any]:
-        """All data the admin UI needs to show one setting (of one group if ``chat_id``)."""
+    def describe(self, key: str, chat_id: Optional[int] = None,
+                 lang: str = LANG_RU) -> Dict[str, Any]:
+        """
+        All data the admin UI needs to show one setting (of one group if
+        ``chat_id``), with texts in the language ``lang``.
+        """
         spec = get_spec(key)
         value = self.get(key, chat_id)
         default = self.get_default(key, chat_id)
         return {
             "key": spec.key,
-            "label": spec.label,
+            "label": tr(spec.label, lang),
             "section": spec.section,
             "kind": spec.kind,
-            "help": spec.help,
-            "unit": spec.unit,
+            "help": tr(spec.help, lang),
+            "unit": tr(spec.unit, lang),
             # Never hand out secrets, only their masked form in "display"
             "value": None if spec.kind == KIND_SECRET else value,
-            "display": display_value(spec, value),
+            "display": display_value(spec, value, lang),
             # For a group: the global value it falls back to
-            "default_display": display_value(spec, default),
+            "default_display": display_value(spec, default, lang),
             "overridden": self.is_overridden(key, chat_id),
             "sensitive": spec.sensitive,
             "per_group": spec.per_group,
             "scope": "group" if chat_id is not None else "global",
-            "options": self.options(key, chat_id),
+            "options": self.options(key, chat_id, lang),
             "text_input": spec.allows_text_input,
         }
 
-    def options(self, key: str, chat_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    def options(self, key: str, chat_id: Optional[int] = None,
+                lang: str = LANG_RU) -> List[Dict[str, Any]]:
         """Quick-pick values for the UI: choices or presets with the current one marked."""
         spec = get_spec(key)
         current = self.get(key, chat_id)
         result: List[Dict[str, Any]] = []
         if spec.kind == KIND_CHOICE:
-            pairs = list(spec.choices)
+            pairs = [(value, tr(text, lang)) for value, text in spec.choices]
         elif spec.kind == KIND_BOOL:
-            pairs = [(True, "вкл"), (False, "выкл")]
+            pairs = [(True, tr("вкл", lang)), (False, tr("выкл", lang))]
         else:
-            pairs = [(preset, display_value(spec, list(preset) if spec.kind == KIND_LIST else preset))
-                     for preset in spec.presets]
+            pairs = [
+                (preset, display_value(spec, list(preset) if spec.kind == KIND_LIST else preset, lang))
+                for preset in spec.presets
+            ]
         for index, (value, text) in enumerate(pairs):
             normalized = list(value) if spec.kind == KIND_LIST else value
             result.append({
@@ -788,5 +828,5 @@ class SettingsService:
         """Apply the quick-pick option with the given index."""
         options = self.options(key, chat_id)
         if not 0 <= index < len(options):
-            raise ValueError("Неизвестный вариант.")
+            raise LocalizedError("Неизвестный вариант.")
         return await self.set(key, options[index]["value"], chat_id=chat_id)

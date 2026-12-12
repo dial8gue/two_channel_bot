@@ -15,6 +15,7 @@ from bot.panel.states import INPUT_STATES, Panel
 from bot.panel.windows import SCOPE_KEY, create_panel_dialog
 from config.settings import Config
 from services.settings_service import SETTINGS_BY_KEY
+from utils.i18n import lang_for, tr
 
 
 logger = logging.getLogger(__name__)
@@ -96,7 +97,7 @@ def create_panel_router(config: Config, message_manager=None) -> Router:
         await _open(dialog_manager, Panel.stats)
 
     @router.errors(ExceptionTypeFilter(UnknownIntent, OutdatedIntent))
-    async def on_stale_panel(event: ErrorEvent, dialog_manager: DialogManager):
+    async def on_stale_panel(event: ErrorEvent, dialog_manager: DialogManager, **kwargs):
         """Buttons of a panel from before a restart: open a fresh panel."""
         logger.info(f"Stale panel event: {event.exception}")
         callback = event.update.callback_query
@@ -105,7 +106,8 @@ def create_panel_router(config: Config, message_manager=None) -> Router:
         )
         if callback:
             try:
-                await callback.answer("Панель устарела, открываю новую")
+                lang = lang_for(kwargs.get("settings_service"), user)
+                await callback.answer(tr("Панель устарела, открываю новую", lang))
             except Exception:
                 pass
             if callback.message:

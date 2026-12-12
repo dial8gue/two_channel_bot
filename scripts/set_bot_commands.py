@@ -1,8 +1,9 @@
 """
 Script to set bot commands in Telegram.
 
-The bot also registers its commands at startup, so this script is only needed
-to refresh the menus without a restart.
+The bot also registers its commands at startup (and the admin's menus again
+when the interface language changes), so this script is only needed to
+refresh the menus without a restart.
 """
 import asyncio
 import sys
@@ -14,15 +15,17 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from aiogram import Bot
 
 from bot.commands import (
-    ADMIN_GROUP_COMMANDS,
-    ADMIN_PRIVATE_COMMANDS,
     GROUP_COMMANDS,
     PRIVATE_COMMANDS,
+    admin_group_commands,
+    admin_menu_variants,
+    admin_private_commands,
     set_all_commands,
 )
 from config.settings import Config
 from database.connection import DatabaseConnection
-from database.repository import GroupRepository
+from database.repository import ConfigRepository, GroupRepository
+from utils.i18n import UI_LANGUAGE_KEY
 
 
 def _print(title: str, commands) -> None:
@@ -40,12 +43,16 @@ async def set_commands():
     try:
         await db.init_db()
         groups = await GroupRepository(db).get_all()
-        await set_all_commands(bot, config.admin_id, [g.chat_id for g in groups])
-        print(f"✅ Commands set (admin group menus: {len(groups)} groups)")
+        # The language saved in the admin panel wins over UI_LANGUAGE from .env
+        ui_language = await ConfigRepository(db).get(UI_LANGUAGE_KEY) or config.ui_language
+        await set_all_commands(bot, config.admin_id, [g.chat_id for g in groups], ui_language)
+        print(f"✅ Commands set (admin group menus: {len(groups)} groups, language: {ui_language})")
         _print("Group commands (everyone)", GROUP_COMMANDS)
         _print("Private commands (everyone)", PRIVATE_COMMANDS)
-        _print("Admin, private chat", ADMIN_PRIVATE_COMMANDS)
-        _print("Admin, in groups", ADMIN_GROUP_COMMANDS)
+        for language_code, lang in admin_menu_variants(ui_language):
+            variant = language_code or "default"
+            _print(f"Admin, private chat [{variant}]", admin_private_commands(lang))
+            _print(f"Admin, in groups [{variant}]", admin_group_commands(lang))
     finally:
         await db.close()
         await bot.session.close()

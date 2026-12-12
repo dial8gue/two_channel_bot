@@ -1,4 +1,4 @@
-"""Service for names/nicknames of users (helps the model match "Катя" to @neurokatya26)."""
+"""Service for names/nicknames of users (helps the model match "Алиса" to @alice)."""
 import logging
 import re
 from typing import List, Optional, Tuple
@@ -20,12 +20,12 @@ USAGE = (
     "Алиасы — имена и прозвища, которыми участника называют в чате.\n\n"
     "/aliases — список всех алиасов\n"
     "/aliases @username — алиасы одного пользователя\n"
-    "/set_alias @username Катя, Кети — добавить (через запятую)\n"
-    "/del_alias @username Кети — удалить указанные\n"
+    "/set_alias @username Алиса, Элис — добавить (через запятую)\n"
+    "/del_alias @username Элис — удалить указанные\n"
     "/clear_alias @username — удалить все\n\n"
     "Вместо @username можно указать числовой id. В группе любую команду можно "
     "отправить ответом на сообщение пользователя, тогда @username не нужен: "
-    "/set_alias Катя, Кети"
+    "/set_alias Алиса, Элис"
 )
 
 # Separators between aliases in a list: comma, semicolon or a new line
@@ -35,7 +35,7 @@ _QUOTES = "\"'«»“”„"
 
 def parse_aliases(text: str) -> List[str]:
     """
-    Split "Катя, Кети; Катюха" into a list of aliases.
+    Split "Алиса, Элис; Лиса" into a list of aliases.
 
     Strips quotes and extra spaces, drops empty items and case-insensitive
     duplicates (the first spelling wins).

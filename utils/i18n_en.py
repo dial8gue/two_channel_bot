@@ -1,0 +1,545 @@
+"""
+English translations of the admin interface (panel, group panel, Mini App,
+admin command menus).
+
+Keys are the Russian source strings used in the code, values keep the same
+{placeholders} and HTML tags. tests/unit/test_i18n.py checks that every
+source string has a translation and that no translation is unused.
+"""
+
+EN = {
+    # ------------------------------------------------------------------ #
+    # Common words and buttons                                           #
+    # ------------------------------------------------------------------ #
+    "вкл": "on",
+    "выкл": "off",
+    "нет": "none",
+    "Сохранено": "Saved",
+    "Отмена": "Cancel",
+    "Обновлено": "Refreshed",
+    "⬅️ Назад": "⬅️ Back",
+    "⬅️ Отмена": "⬅️ Cancel",
+    "⬅️ В меню": "⬅️ Menu",
+    "✖️ Закрыть": "✖️ Close",
+    "📊 Анализ": "📊 Analysis",
+    "📈 Статистика": "📈 Statistics",
+    "👥 Группы": "👥 Groups",
+    "🏷 Люди": "🏷 People",
+    "{hours} ч": "{hours} h",
+    "✅ работает": "✅ running",
+    "⛔ выключен": "⛔ disabled",
+    "своя": "custom",
+    "стандартная": "default",
+    "своя для группы": "custom for the group",
+    "как в глобальных": "same as global",
+    " (как в глобальных)": " (same as global)",
+    "Как в глобальных": "Same as global",
+    "↩️ Как в глобальных": "↩️ Same as global",
+    "Бот выключен в группе": "Bot disabled in the group",
+    "Бот включён в группе": "Bot enabled in the group",
+    "Бот покинул группу": "The bot left the group",
+    "Не удалось покинуть группу": "Could not leave the group",
+    "Сброшено настроек: {count}": "Settings reset: {count}",
+    "Не удалось сохранить, подробности в логах.": "Could not save, see the logs for details.",
+    "Не удалось сбросить, подробности в логах.": "Could not reset, see the logs for details.",
+    "❌ Не удалось сохранить": "❌ Could not save",
+    "⏳ Анализ запущен": "⏳ Analysis started",
+    "Группа не найдена.": "Group not found.",
+    "Группа не найдена": "Group not found",
+    "Пол сохранён": "Gender saved",
+    "Пол сброшен": "Gender cleared",
+    "Алиасы сохранены": "Aliases saved",
+    "Все алиасы удалены": "All aliases removed",
+    "🎛 Настройки группы": "🎛 Group settings",
+    "🚪 Покинуть группу": "🚪 Leave the group",
+    "♻️ Сбросить все": "♻️ Reset all",
+    "♻️ Да, сбросить": "♻️ Yes, reset",
+    "Настройки группы сброшены": "Group settings reset",
+    "<b>Своё в группе</b>": "<b>Set for this group</b>",
+    "Своих настроек нет, всё как в глобальных.": "No own settings, everything is as in the global ones.",
+    "↩️ Группа снова использует глобальное значение": "↩️ The group uses the global value again",
+
+    # ------------------------------------------------------------------ #
+    # Panel: main screen and sections                                    #
+    # ------------------------------------------------------------------ #
+    "⚙️ <b>Панель управления</b>\n\n"
+    "🧠 Модель: <code>{model}</code>\n"
+    "📥 Сбор сообщений {collection} · 🖼 Vision {vision}\n"
+    "🌐 Web Search {web} · 👤 Guest {guest}\n"
+    "💬 В базе: {total} сообщ.":
+        "⚙️ <b>Control panel</b>\n\n"
+        "🧠 Model: <code>{model}</code>\n"
+        "📥 Message collection {collection} · 🖼 Vision {vision}\n"
+        "🌐 Web Search {web} · 👤 Guest {guest}\n"
+        "💬 In the database: {total} msgs",
+    "✎ — задано в панели, остальное из .env": "✎ — set in the panel, the rest comes from .env",
+    "✎ — своё значение группы, остальное как в глобальных настройках":
+        "✎ — the group's own value, the rest is as in the global settings",
+    "⬅️ Настройки группы": "⬅️ Group settings",
+    "📈 Статистика и очистка": "📈 Statistics and cleanup",
+
+    # ------------------------------------------------------------------ #
+    # Panel: one setting and input                                       #
+    # ------------------------------------------------------------------ #
+    "<i>Группа «{title}»</i>": "<i>Group “{title}”</i>",
+    "Сейчас: <code>{value}</code>": "Current: <code>{value}</code>",
+    "В .env: <code>{value}</code>": "In .env: <code>{value}</code>",
+    "Глобально: <code>{value}</code>": "Global: <code>{value}</code>",
+    "↩️ Сбросить к .env": "↩️ Reset to .env",
+    "↩️ Возвращено значение из .env": "↩️ The value from .env is back",
+    "✏️ Ввести значение": "✏️ Enter a value",
+    "📋 Скопировать": "📋 Copy",
+    "целое число от {min} до {max}": "a whole number from {min} to {max}",
+    "целое число": "a whole number",
+    "число от {min} до {max}, например <code>0.8</code>":
+        "a number from {min} to {max}, for example <code>0.8</code>",
+    "название модели, например <code>google/gemini-2.5-flash</code>":
+        "a model name, for example <code>google/gemini-2.5-flash</code>",
+    "URL, например <code>https://openrouter.ai/api/v1</code>, "
+    "или <code>-</code> для стандартного OpenAI":
+        "a URL, for example <code>https://openrouter.ai/api/v1</code>, "
+        "or <code>-</code> for the standard OpenAI",
+    "провайдеров через запятую, например <code>deepinfra, together</code>, "
+    "или <code>-</code> без ограничений":
+        "providers separated by commas, for example <code>deepinfra, together</code>, "
+        "or <code>-</code> for no restriction",
+    "новый ключ. Сообщение с ключом я сразу удалю":
+        "a new key. I will delete the message with the key right away",
+    "новый текст, до {limit} символов, можно в несколько строк":
+        "a new text, up to {limit} characters, multiple lines are fine",
+    "новое значение": "a new value",
+    "Пришли {hint}.\nСейчас: <code>{value}</code>": "Send {hint}.\nCurrent: <code>{value}</code>",
+
+    # ------------------------------------------------------------------ #
+    # Panel: persona                                                     #
+    # ------------------------------------------------------------------ #
+    "🎭 <b>Персона</b>": "🎭 <b>Persona</b>",
+    "🎭 <b>Персона · {title}</b>": "🎭 <b>Persona · {title}</b>",
+    "({status}, {count} симв.)": "({status}, {count} chars)",
+    "↩️ Стандартная персона": "↩️ Default persona",
+    "↩️ Возвращена стандартная персона": "↩️ The default persona is back",
+    "↩️ Группа снова использует глобальную персону": "↩️ The group uses the global persona again",
+    "✏️ Изменить": "✏️ Edit",
+
+    # ------------------------------------------------------------------ #
+    # Panel: analysis                                                    #
+    # ------------------------------------------------------------------ #
+    "📊 Все чаты · {total}": "📊 All chats · {total}",
+    "📊 <b>Анализ</b>\n\nВыбери чат. Число на кнопке — сообщений в базе.":
+        "📊 <b>Analysis</b>\n\nPick a chat. The number on a button is the message count in the database.",
+    "📊 <b>Анализ</b>\n\nВ базе пока нет сообщений.":
+        "📊 <b>Analysis</b>\n\nThere are no messages in the database yet.",
+    "все чаты": "all chats",
+    "📊 <b>Анализ: {title}</b>\n\n"
+    "За сколько часов? Результат придёт отдельным сообщением.":
+        "📊 <b>Analysis: {title}</b>\n\n"
+        "For how many hours? The result will come as a separate message.",
+    "⏳ Анализ запущен, результат придёт отдельным сообщением.":
+        "⏳ Analysis started, the result will come as a separate message.",
+
+    # ------------------------------------------------------------------ #
+    # Panel: groups                                                      #
+    # ------------------------------------------------------------------ #
+    "👥 <b>Группы</b> ({count})\n\n✅ — бот работает, ⛔ — выключен.":
+        "👥 <b>Groups</b> ({count})\n\n✅ — the bot is running, ⛔ — disabled.",
+    "👥 <b>Группы</b>\n\nНет зарегистрированных групп.":
+        "👥 <b>Groups</b>\n\nNo registered groups.",
+    "ID: <code>{chat_id}</code>\n"
+    "Бот: {status}\n"
+    "Сообщений в базе: {count}\n"
+    "Добавлена: {added}\n"
+    "Свои настройки: {own}":
+        "ID: <code>{chat_id}</code>\n"
+        "Bot: {status}\n"
+        "Messages in the database: {count}\n"
+        "Added: {added}\n"
+        "Own settings: {own}",
+    "нет, всё как в глобальных": "none, everything is as in the global ones",
+    "⏸ Выключить бота": "⏸ Disable the bot",
+    "▶️ Включить бота": "▶️ Enable the bot",
+    "📊 Анализ группы": "📊 Analyze the group",
+    "⬅️ Группы": "⬅️ Groups",
+    "🚪 Да, выйти": "🚪 Yes, leave",
+    "⬅️ К группе": "⬅️ To the group",
+    "🎛 <b>Настройки группы «{title}»</b>": "🎛 <b>Settings of the group “{title}”</b>",
+    "Действуют только в этой группе. Что не задано здесь, "
+    "берётся из глобальных настроек.":
+        "They apply only in this group. Anything not set here "
+        "comes from the global settings.",
+    "♻️ <b>Сбросить настройки «{title}»?</b>\n\n"
+    "Своих значений: {count}. Группа снова будет работать по глобальным настройкам.":
+        "♻️ <b>Reset the settings of “{title}”?</b>\n\n"
+        "Own values: {count}. The group will use the global settings again.",
+    "группа": "group",
+    "🚪 <b>Выйти из «{title}»?</b>\n\n"
+    "Бот напишет прощание, покинет группу и удалит её сообщения из базы.":
+        "🚪 <b>Leave “{title}”?</b>\n\n"
+        "The bot will say goodbye, leave the group and delete its messages from the database.",
+
+    # ------------------------------------------------------------------ #
+    # Panel: people                                                      #
+    # ------------------------------------------------------------------ #
+    "♀ Женский": "♀ Female",
+    "♂ Мужской": "♂ Male",
+    "Не задан": "Not set",
+    "женский": "female",
+    "мужской": "male",
+    "не задан": "not set",
+    "🏷 <b>Люди</b> ({count})\n"
+    "Алиасы помогают боту понять, о ком речь, пол — правильно склонять.\n\n"
+    "Выбери человека из списка или пришли @username, id, часть имени или алиаса.\n"
+    "<i>♀/♂ — пол задан, после точки — алиасы.</i>":
+        "🏷 <b>People</b> ({count})\n"
+        "Aliases help the bot understand who is meant, gender helps it use the right grammatical forms.\n\n"
+        "Pick a person from the list or send @username, id, part of a name or an alias.\n"
+        "<i>♀/♂ — gender is set, after the dot — aliases.</i>",
+    "🔎 «{query}»: найдено {count}": "🔎 “{query}”: found {count}",
+    "ID: <code>{user_id}</code> · сообщений: {count} · последнее: {last_seen}\n\n"
+    "Пол: {gender}\n"
+    "Алиасы: {aliases}":
+        "ID: <code>{user_id}</code> · messages: {count} · last: {last_seen}\n\n"
+        "Gender: {gender}\n"
+        "Aliases: {aliases}",
+    "<i>Нажми на алиас ниже, чтобы удалить его.</i>": "<i>Tap an alias below to remove it.</i>",
+    "🗑 Удалён алиас «{alias}»": "🗑 Alias “{alias}” removed",
+    "➕ <b>Алиасы для {name}</b>\n\n"
+    "Пришли имена или прозвища через запятую:\n<code>Алиса, Элис, Лиса</code>\n"
+    "Сейчас: {aliases}":
+        "➕ <b>Aliases for {name}</b>\n\n"
+        "Send names or nicknames separated by commas:\n<code>Alice, Ali, Lissy</code>\n"
+        "Current: {aliases}",
+    "✖️ Сбросить поиск": "✖️ Clear the search",
+    "➕ Добавить алиасы": "➕ Add aliases",
+    "🧹 Удалить все алиасы": "🧹 Remove all aliases",
+    "⬅️ К списку": "⬅️ To the list",
+
+    # ------------------------------------------------------------------ #
+    # Panel: statistics and maintenance                                  #
+    # ------------------------------------------------------------------ #
+    "📈 <b>Статистика</b>\n": "📈 <b>Statistics</b>\n",
+    "• Сообщений: <b>{count}</b>": "• Messages: <b>{count}</b>",
+    "• Самое старое: {value}": "• Oldest: {value}",
+    "• Самое новое: {value}": "• Newest: {value}",
+    "• Записей в кеше анализа: {count}": "• Analysis cache entries: {count}",
+    "<b>По чатам</b>": "<b>By chat</b>",
+    "🧹 Кеш описаний стикеров и GIF очищен (записей: {count})":
+        "🧹 Sticker and GIF description cache cleared (entries: {count})",
+    "База данных очищена": "Database cleared",
+    "Не удалось очистить базу": "Could not clear the database",
+    "🔄 Обновить": "🔄 Refresh",
+    "🧹 Кеш стикеров и GIF": "🧹 Sticker and GIF cache",
+    "🗑 Очистить базу": "🗑 Clear the database",
+    "🗑 Да, удалить всё": "🗑 Yes, delete everything",
+    "🗑 <b>Очистить базу?</b>\n\n"
+    "Будут удалены все сохранённые сообщения и кеш анализа. "
+    "Настройки, группы, алиасы и полы останутся. Действие необратимо.":
+        "🗑 <b>Clear the database?</b>\n\n"
+        "All saved messages and the analysis cache will be deleted. "
+        "Settings, groups, aliases and genders stay. This cannot be undone.",
+    "Панель устарела, открываю новую": "The panel is outdated, opening a new one",
+
+    # ------------------------------------------------------------------ #
+    # Group panel (ephemeral)                                            #
+    # ------------------------------------------------------------------ #
+    "⚙️ <b>Панель группы «{title}»</b>\n"
+    "Видна только тебе.\n\n"
+    "Бот в группе: {status}\n"
+    "Сбор сообщений: {collection}\n"
+    "Сообщений в базе: {count}":
+        "⚙️ <b>Panel of the group “{title}”</b>\n"
+        "Only you can see it.\n\n"
+        "Bot in the group: {status}\n"
+        "Message collection: {collection}\n"
+        "Messages in the database: {count}",
+    "⏸ Выключить бота здесь": "⏸ Disable the bot here",
+    "▶️ Включить бота здесь": "▶️ Enable the bot here",
+    "⚙️ Полная панель в личке": "⚙️ Full panel in private chat",
+    "📊 <b>Анализ</b>\n\nЗа сколько часов?": "📊 <b>Analysis</b>\n\nFor how many hours?",
+    "📊 <b>Анализ за {hours} ч</b>\n\nКуда отправить результат?":
+        "📊 <b>Analysis for {hours} h</b>\n\nWhere should the result go?",
+    "📢 В группу": "📢 To the group",
+    "🔒 Мне в личку": "🔒 To my private chat",
+    "Действуют только здесь. Что не задано, берётся из глобальных настроек.":
+        "They apply only here. Anything not set comes from the global settings.",
+    "🖥 Открыть в Mini App": "🖥 Open in the Mini App",
+    "✎ — своё значение группы, остальное как в глобальных":
+        "✎ — the group's own value, the rest is as in the global ones",
+    "Сейчас ({status}, {size}):": "Current ({status}, {size}):",
+    "✏️ Ввести значение в личке": "✏️ Enter a value in private chat",
+    "♻️ <b>Сбросить настройки группы?</b>\n\n"
+    "Своих значений: {count}. Группа снова будет работать по глобальным настройкам.":
+        "♻️ <b>Reset the group settings?</b>\n\n"
+        "Own values: {count}. The group will use the global settings again.",
+    "Эта панель только для администратора бота": "This panel is for the bot admin only",
+    "⏳ Анализ за {hours} ч запущен, результат придёт в группу.":
+        "⏳ Analysis for {hours} h started, the result will come to the group.",
+    "⏳ Анализ за {hours} ч запущен, результат придёт тебе в личку.":
+        "⏳ Analysis for {hours} h started, the result will come to your private chat.",
+    "❌ Ошибка, подробности в логах": "❌ Error, see the logs for details",
+
+    # ------------------------------------------------------------------ #
+    # /analyze in the private chat                                       #
+    # ------------------------------------------------------------------ #
+    "❌ Период должен быть положительным числом от 1 до 24.":
+        "❌ The period must be a positive number from 1 to 24.",
+    "❌ Неверный формат. Используй: /analyze [часы]": "❌ Invalid format. Use: /analyze [hours]",
+    "❌ Нет доступных чатов с сообщениями.": "❌ No chats with messages available.",
+    "{title} ({count} сообщ.)": "{title} ({count} msgs)",
+    "📊 Все чаты ({count} сообщ.)": "📊 All chats ({count} msgs)",
+    "Выбери чат для анализа:": "Pick a chat to analyze:",
+    "❌ Произошла ошибка при выполнении команды.": "❌ An error occurred while running the command.",
+    "❌ Ошибка при анализе сообщений. Проверь логи для деталей.":
+        "❌ Message analysis failed. Check the logs for details.",
+    "❌ Произошла ошибка": "❌ An error occurred",
+
+    # ------------------------------------------------------------------ #
+    # Command menus and the Mini App menu button                         #
+    # ------------------------------------------------------------------ #
+    "Панель управления": "Control panel",
+    "Анализ сообщений": "Message analysis",
+    "Статистика базы": "Database statistics",
+    "Задать вопрос боту": "Ask the bot a question",
+    "Указать свой пол (f или m)": "Set your gender (f or m)",
+    "Панель группы (видна только тебе)": "Group panel (visible only to you)",
+    "Анализ этой группы": "Analyze this group",
+    "Админка": "Admin",
+
+    # ------------------------------------------------------------------ #
+    # Settings registry: sections                                        #
+    # ------------------------------------------------------------------ #
+    "🧠 Модели": "🧠 Models",
+    "Какие модели использует бот.": "Which models the bot uses.",
+    "🔌 Подключение": "🔌 Connection",
+    "API-ключ, endpoint и провайдеры OpenRouter.": "API key, endpoint and OpenRouter providers.",
+    "📝 Анализ": "📝 Analysis",
+    "Параметры /analyze и /anal.": "Parameters of /analyze and /anal.",
+    "💬 Ответы /ask": "💬 /ask answers",
+    "Параметры ответов на вопросы и упоминания.": "Parameters of answers to questions and mentions.",
+    "Распознавание картинок, стикеров и GIF.": "Recognition of images, stickers and GIFs.",
+    "Поиск в интернете через OpenRouter.": "Web search via OpenRouter.",
+    "Ответы в чатах, где бота нет.": "Answers in chats the bot is not a member of.",
+    "🎭 Персона": "🎭 Persona",
+    "Роль и стиль бота в системных промптах.": "The bot's role and style in system prompts.",
+    "🗄 Данные": "🗄 Data",
+    "Сбор и хранение сообщений.": "Message collection and storage.",
+    "🌍 Язык": "🌍 Language",
+    "Язык панели, Mini App и меню команд админа.": "Language of the panel, Mini App and admin command menu.",
+
+    # ------------------------------------------------------------------ #
+    # Settings registry: settings                                        #
+    # ------------------------------------------------------------------ #
+    "Основная модель": "Main model",
+    "Модель для /analyze, /anal и ответов /ask.": "Model for /analyze, /anal and /ask answers.",
+    "Классификатор /ask": "/ask classifier",
+    "Решает, нужен ли вопросу контекст чата. Подойдёт быстрая и дешёвая модель.":
+        "Decides whether a question needs the chat context. A fast and cheap model is enough.",
+    "Vision-модель": "Vision model",
+    "Описывает картинки, стикеры и GIF.": "Describes images, stickers and GIFs.",
+    "API-ключ": "API key",
+    "Сообщение с ключом бот удалит сразу после сохранения.":
+        "The bot deletes the message with the key right after saving.",
+    "Endpoint OpenAI-совместимого API. Пустое значение — стандартный OpenAI.":
+        "Endpoint of an OpenAI-compatible API. Empty means the standard OpenAI.",
+    "Провайдеры": "Providers",
+    "Список провайдеров OpenRouter через запятую (provider.only). "
+    "Действует только на основную модель.":
+        "Comma-separated list of OpenRouter providers (provider.only). "
+        "Applies only to the main model.",
+    "Период анализа": "Analysis period",
+    "Сколько часов истории берёт /analyze по умолчанию.": "How many hours of history /analyze takes by default.",
+    "ч": "h",
+    "Лимит токенов ответа при анализе.": "Response token limit for analysis.",
+    "0.3 — сдержанно, 0.8 — стандартно, 1.1 — смелее, от 1.4 — риск бреда.":
+        "0.3 — restrained, 0.8 — standard, 1.1 — bolder, 1.4 and above — risk of nonsense.",
+    "default — параметр не передаётся, none — без рассуждений. "
+    "Набор уровней зависит от модели: если API вернёт ошибку, верни default.":
+        "default — the parameter is not sent, none — no reasoning. "
+        "Available levels depend on the model: if the API returns an error, switch back to default.",
+    "Лимит токенов ответа. Reasoning-моделям нужен запас.":
+        "Response token limit. Reasoning models need extra room.",
+    "Контекст": "Context",
+    "Сколько сообщений брать до и после цитаты (без цитаты — последние N).":
+        "How many messages to take before and after the quote (without a quote, the last N).",
+    "сообщ.": "msgs",
+    "Антиспам": "Anti-spam",
+    "Пауза между вопросами одного пользователя.": "Pause between questions from one user.",
+    "сек": "s",
+    "Распознавание": "Recognition",
+    "Описывать картинки, стикеры и GIF для анализа и ответов.":
+        "Describe images, stickers and GIFs for analysis and answers.",
+    "Лимит токенов на одно описание.": "Token limit per description.",
+    "Работает только через OpenRouter (Base URL https://openrouter.ai/api/v1).":
+        "Works only via OpenRouter (Base URL https://openrouter.ai/api/v1).",
+    "Движок": "Engine",
+    "exa — универсальный, native — поиск провайдера, auto — native, если есть. "
+    "firecrawl требует BYOK.":
+        "exa — general purpose, native — the provider's own search, auto — native if available. "
+        "firecrawl requires BYOK.",
+    "Результатов на поиск": "Results per search",
+    "Сколько результатов возвращает один поиск.": "How many results one search returns.",
+    "Результатов всего": "Results in total",
+    "Потолок результатов на один вопрос (защита от агентских петель).":
+        "Result cap per question (protection against agent loops).",
+    "Размер фрагмента": "Snippet size",
+    "Сколько текста из каждого результата попадает в промпт. low — дешевле всего.":
+        "How much text of each result goes into the prompt. low is the cheapest.",
+    "Guest Mode должен быть включён и в @BotFather, иначе Telegram "
+    "не присылает гостевые запросы.":
+        "Guest Mode must also be enabled in @BotFather, otherwise Telegram "
+        "does not send guest requests.",
+    "Пауза между гостевыми ответами одному пользователю.": "Pause between guest answers to one user.",
+    "Персона": "Persona",
+    "Характер и стиль бота. Формат и длина ответов не меняются.":
+        "The bot's character and style. Answer format and length stay the same.",
+    "Сбор сообщений": "Message collection",
+    "Сохранять ли новые сообщения групп в базу.": "Whether to save new group messages to the database.",
+    "Хранение": "Retention",
+    "Сообщения старше этого срока удаляются при очистке.":
+        "Messages older than this are deleted during cleanup.",
+    "Язык интерфейса": "Interface language",
+    "Язык панели /admin, панели в группах, Mini App и меню команд админа. "
+    "Авто — как в Telegram (русский для русского интерфейса, иначе английский). "
+    "Ответы бота в чатах не меняются.":
+        "Language of the /admin panel, the group panel, the Mini App and the admin command menu. "
+        "Auto follows Telegram (Russian for a Russian interface, English otherwise). "
+        "The bot's answers in chats do not change.",
+    "Авто": "Auto",
+    # Language names in the picker stay native ("Русский", "English")
+
+    # ------------------------------------------------------------------ #
+    # Settings: values and validation errors                             #
+    # ------------------------------------------------------------------ #
+    "стандартный OpenAI": "standard OpenAI",
+    "без ограничений": "no restriction",
+    "{count} симв.": "{count} chars",
+    "Нужно значение вкл или выкл.": "The value must be on or off.",
+    "Нужно целое число.": "A whole number is required.",
+    "Нужно число, например 0.8.": "A number is required, for example 0.8.",
+    "Минимум: {value}.": "Minimum: {value}.",
+    "Максимум: {value}.": "Maximum: {value}.",
+    "Допустимые значения: {values}.": "Allowed values: {values}.",
+    "URL должен начинаться с http:// или https://.": "The URL must start with http:// or https://.",
+    "Некорректный URL.": "Invalid URL.",
+    "Значение не может быть пустым.": "The value cannot be empty.",
+    "Слишком длинно, максимум {limit} символов.": "Too long, {limit} characters at most.",
+    "Значение не должно содержать пробелов.": "The value must not contain spaces.",
+    "Слишком длинно: {length} символов, максимум {limit}.": "Too long: {length} characters, {limit} at most.",
+    "Эта настройка общая для всех групп.": "This setting is shared by all groups.",
+    "Настройки групп недоступны.": "Group settings are unavailable.",
+    "Неизвестный вариант.": "Unknown option.",
+
+    # ------------------------------------------------------------------ #
+    # People: validation errors                                          #
+    # ------------------------------------------------------------------ #
+    "Не указаны алиасы.": "No aliases given.",
+    "Слишком длинный алиас (больше {limit} символов): {alias}":
+        "Alias too long (more than {limit} characters): {alias}",
+    "Слишком много алиасов: максимум {limit} на пользователя.":
+        "Too many aliases: {limit} per user at most.",
+    "Пол: f, m или пусто.": "Gender: f, m or empty.",
+
+    # ------------------------------------------------------------------ #
+    # Mini App API errors                                                #
+    # ------------------------------------------------------------------ #
+    "Внутренняя ошибка, подробности в логах бота.": "Internal error, see the bot logs for details.",
+    "Нужен JSON": "JSON is required",
+    "Нужен JSON-объект": "A JSON object is required",
+    "Неизвестная настройка": "Unknown setting",
+    "Нет поля value": "The value field is missing",
+    "Некорректный chat_id": "Invalid chat_id",
+    "Эту настройку нельзя менять для группы": "This setting cannot be changed for a group",
+    "Нужно подтверждение": "Confirmation is required",
+    "Нужно число часов": "A number of hours is required",
+    "Период: от 1 до {max} часов": "Period: from 1 to {max} hours",
+    "Некорректный чат": "Invalid chat",
+    "Некорректный id": "Invalid id",
+    "Пользователь не найден: его нет среди сохранённых сообщений":
+        "User not found: they are not among the saved messages",
+    "Не указан алиас": "No alias given",
+
+    # ------------------------------------------------------------------ #
+    # Mini App frontend                                                  #
+    # ------------------------------------------------------------------ #
+    "Админка бота": "Bot admin",
+    "Загрузка…": "Loading…",
+    "⚙️ Настройки": "⚙️ Settings",
+    "Ошибка {status}": "Error {status}",
+    "{model} · сбор {collection} · vision {vision} · web {web} · guest {guest} · {total} сообщ.":
+        "{model} · collection {collection} · vision {vision} · web {web} · guest {guest} · {total} msgs",
+    "Группа снова использует глобальное значение": "The group uses the global value again",
+    "Возвращено значение из .env": "The value from .env is back",
+    "своё": "own",
+    "изменено": "changed",
+    "Новый ключ": "New key",
+    "Своё значение": "Custom value",
+    "Введи значение": "Enter a value",
+    "↩️ Как в глобальных ({value})": "↩️ Same as global ({value})",
+    "↩️ Сбросить к .env ({value})": "↩️ Reset to .env ({value})",
+    "Как в глобальных настройках.": "Same as in the global settings.",
+    "Сохранить персону группы": "Save the group persona",
+    "Сохранить персону": "Save the persona",
+    "Вернуть группе глобальную персону?": "Give the group the global persona back?",
+    "Вернуть стандартную персону?": "Restore the default persona?",
+    "Сейчас как в глобальных настройках.": "Currently the same as in the global settings.",
+    "(стандартная)": "(default)",
+    "Нет зарегистрированных групп.": "No registered groups.",
+    "Выключенный бот не собирает сообщения и не отвечает в группе.":
+        "A disabled bot neither collects messages nor answers in the group.",
+    " · своих: {count}": " · own: {count}",
+    "Выйти из «{title}»? Бот напишет прощание и удалит сообщения группы из базы.":
+        "Leave “{title}”? The bot will say goodbye and delete the group's messages from the database.",
+    "{count} сообщ. · {chat_id}": "{count} msgs · {chat_id}",
+    "Сбросить все настройки «{title}»? Группа снова будет работать по глобальным.":
+        "Reset all settings of “{title}”? The group will use the global ones again.",
+    "♻️ Сбросить все настройки группы": "♻️ Reset all group settings",
+    "← Все группы": "← All groups",
+    "Своих значений: {count}.": "Own values: {count}.",
+    "Своих значений пока нет.": "No own values yet.",
+    "Все чаты": "All chats",
+    "📊 Запустить анализ": "📊 Run analysis",
+    "Анализ запущен, результат придёт в чат с ботом": "Analysis started, the result will come to the chat with the bot",
+    "Чат": "Chat",
+    "Период": "Period",
+    "{count} сообщ.": "{count} msgs",
+    "@username, имя, алиас или id": "@username, name, alias or id",
+    "И ещё {count} — уточни поиск.": "And {count} more — refine the search.",
+    "Никого не нашлось.": "Nobody found.",
+    "Открыть {ref}": "Open {ref}",
+    "🏷 Люди ({count})": "🏷 People ({count})",
+    "Алиасы помогают боту понять, о ком речь, пол — правильно склонять. "
+    "Найди человека по имени, @username, алиасу или id и нажми на него.":
+        "Aliases help the bot understand who is meant, gender helps it use the right grammatical forms. "
+        "Find a person by name, @username, alias or id and tap them.",
+    "Удалить": "Remove",
+    "Удалён «{alias}»": "Removed “{alias}”",
+    "Алиасов нет.": "No aliases.",
+    "Алиса, Элис, Лиса": "Alice, Ali, Lissy",
+    "Добавить": "Add",
+    "Введи алиасы через запятую": "Enter aliases separated by commas",
+    "Удалить все алиасы {name}?": "Remove all aliases of {name}?",
+    "Алиасы удалены": "Aliases removed",
+    "последнее {date}": "last {date}",
+    "← Все люди": "← All people",
+    "Пол": "Gender",
+    "Алиасы": "Aliases",
+    "Имена и прозвища, которыми человека называют в чате. Нажми на алиас, чтобы удалить.":
+        "Names and nicknames people use for this person in the chat. Tap an alias to remove it.",
+    "📈 База": "📈 Database",
+    "Сообщений": "Messages",
+    "Самое старое": "Oldest",
+    "Самое новое": "Newest",
+    "Записей в кеше анализа": "Analysis cache entries",
+    "По чатам": "By chat",
+    "🧹 Очистить кеш стикеров и GIF": "🧹 Clear the sticker and GIF cache",
+    "Кеш очищен, записей: {count}": "Cache cleared, entries: {count}",
+    "Удалить все сохранённые сообщения и кеш анализа? "
+    "Настройки, группы, алиасы и полы останутся. Действие необратимо.":
+        "Delete all saved messages and the analysis cache? "
+        "Settings, groups, aliases and genders stay. This cannot be undone.",
+    "База очищена": "Database cleared",
+    "🛠 Обслуживание": "🛠 Maintenance",
+    "Кеш стикеров хранит описания стикеров и GIF, чтобы не распознавать их повторно.":
+        "The sticker cache keeps descriptions of stickers and GIFs so they are not recognized again.",
+    "Открой админку из Telegram: кнопка «Mini App» в панели /admin.":
+        "Open the admin app from Telegram: the “Mini App” button in the /admin panel.",
+}
