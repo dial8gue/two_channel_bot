@@ -331,9 +331,9 @@ class TestPanelScreens:
         message = await open_panel(env)
         stats = await click_on(env, message, "📈 Статистика")
         assert "Сообщений: <b>5</b>" in stats.text
-        confirm = await click_on(env, stats, "🗑 Очистить базу")
+        confirm = await click_on(env, stats, "🗑️ Очистить базу")
         env.admin_service.clear_database.assert_not_awaited()
-        await click_on(env, confirm, "🗑 Да, удалить всё")
+        await click_on(env, confirm, "🗑️ Да, удалить всё")
         env.admin_service.clear_database.assert_awaited_once()
 
     async def test_stale_buttons_open_fresh_panel(self, env):

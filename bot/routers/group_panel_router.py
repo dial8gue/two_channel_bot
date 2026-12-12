@@ -113,7 +113,7 @@ async def build_home(
     if settings_service is not None:
         own = len(settings_service.overridden_keys(chat_id))
         rows.append([_button(
-            tr("🎛 Настройки группы", lang) + (f" · {own}" if own else ""), _cb(chat_id, "st"),
+            tr("🎛️ Настройки группы", lang) + (f" · {own}" if own else ""), _cb(chat_id, "st"),
         )])
     link = await _bot_link(bot, "admin")
     if link:
@@ -174,7 +174,7 @@ async def build_settings_home(
     """Overview of the group's own settings and the list of sections."""
     keys = settings_service.overridden_keys(chat_id)
     lines = [
-        tr("🎛 <b>Настройки группы «{title}»</b>", lang, title=_esc(title)),
+        tr("🎛️ <b>Настройки группы «{title}»</b>", lang, title=_esc(title)),
         tr("Действуют только здесь. Что не задано, берётся из глобальных настроек.", lang),
     ]
     if keys:

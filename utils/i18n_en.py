@@ -50,7 +50,7 @@ EN = {
     "Пол сброшен": "Gender cleared",
     "Алиасы сохранены": "Aliases saved",
     "Все алиасы удалены": "All aliases removed",
-    "🎛 Настройки группы": "🎛 Group settings",
+    "🎛️ Настройки группы": "🎛️ Group settings",
     "🚪 Покинуть группу": "🚪 Leave the group",
     "♻️ Сбросить все": "♻️ Reset all",
     "♻️ Да, сбросить": "♻️ Yes, reset",
@@ -159,7 +159,7 @@ EN = {
     "⬅️ Группы": "⬅️ Groups",
     "🚪 Да, выйти": "🚪 Yes, leave",
     "⬅️ К группе": "⬅️ To the group",
-    "🎛 <b>Настройки группы «{title}»</b>": "🎛 <b>Settings of the group “{title}”</b>",
+    "🎛️ <b>Настройки группы «{title}»</b>": "🎛️ <b>Settings of the group “{title}”</b>",
     "Действуют только в этой группе. Что не задано здесь, "
     "берётся из глобальных настроек.":
         "They apply only in this group. Anything not set here "
@@ -199,7 +199,7 @@ EN = {
         "Gender: {gender}\n"
         "Aliases: {aliases}",
     "<i>Нажми на алиас ниже, чтобы удалить его.</i>": "<i>Tap an alias below to remove it.</i>",
-    "🗑 Удалён алиас «{alias}»": "🗑 Alias “{alias}” removed",
+    "🗑️ Удалён алиас «{alias}»": "🗑️ Alias “{alias}” removed",
     "➕ <b>Алиасы для {name}</b>\n\n"
     "Пришли имена или прозвища через запятую:\n<code>Алиса, Элис, Лиса</code>\n"
     "Сейчас: {aliases}":
@@ -226,12 +226,12 @@ EN = {
     "Не удалось очистить базу": "Could not clear the database",
     "🔄 Обновить": "🔄 Refresh",
     "🧹 Кеш стикеров и GIF": "🧹 Sticker and GIF cache",
-    "🗑 Очистить базу": "🗑 Clear the database",
-    "🗑 Да, удалить всё": "🗑 Yes, delete everything",
-    "🗑 <b>Очистить базу?</b>\n\n"
+    "🗑️ Очистить базу": "🗑️ Clear the database",
+    "🗑️ Да, удалить всё": "🗑️ Yes, delete everything",
+    "🗑️ <b>Очистить базу?</b>\n\n"
     "Будут удалены все сохранённые сообщения и кеш анализа. "
     "Настройки, группы, алиасы и полы останутся. Действие необратимо.":
-        "🗑 <b>Clear the database?</b>\n\n"
+        "🗑️ <b>Clear the database?</b>\n\n"
         "All saved messages and the analysis cache will be deleted. "
         "Settings, groups, aliases and genders stay. This cannot be undone.",
     "Панель устарела, открываю новую": "The panel is outdated, opening a new one",
@@ -460,8 +460,6 @@ EN = {
     "Админка бота": "Bot admin",
     "Загрузка…": "Loading…",
     "Ошибка {status}": "Error {status}",
-    "{model} · сбор {collection} · vision {vision} · web {web} · guest {guest} · {total} сообщ.":
-        "{model} · collection {collection} · vision {vision} · web {web} · guest {guest} · {total} msgs",
     "Группа снова использует глобальное значение": "The group uses the global value again",
     "Возвращено значение из .env": "The value from .env is back",
     "своё": "own",
@@ -526,7 +524,7 @@ EN = {
         "Delete all saved messages and the analysis cache? "
         "Settings, groups, aliases and genders stay. This cannot be undone.",
     "База очищена": "Database cleared",
-    "🛠 Обслуживание": "🛠 Maintenance",
+    "🛠️ Обслуживание": "🛠️ Maintenance",
     "Кеш стикеров хранит описания стикеров и GIF, чтобы не распознавать их повторно.":
         "The sticker cache keeps descriptions of stickers and GIFs so they are not recognized again.",
     "Настройки": "Settings",

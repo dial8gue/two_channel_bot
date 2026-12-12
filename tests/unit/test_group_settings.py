@@ -450,8 +450,8 @@ class TestGroupPanelSettings:
     async def test_home_has_settings_button(self, deps, settings):
         await settings.set("max_tokens", 100, chat_id=GP_GROUP_ID)
         _, _, markup = await self._press(deps, settings, f"gp:{GP_GROUP_ID}:h")
-        button = next(b for b in _buttons(markup) if b.text.startswith("🎛"))
-        assert button.text == "🎛 Настройки группы · 1"
+        button = next(b for b in _buttons(markup) if b.text.startswith("🎛️"))
+        assert button.text == "🎛️ Настройки группы · 1"
         assert button.callback_data == f"gp:{GP_GROUP_ID}:st"
 
     async def test_settings_home_lists_sections_and_overrides(self, deps, settings):
@@ -538,7 +538,7 @@ class TestPanelGroupSettings:
         groups = await click_on(env, message, "👥 Группы")
         group = await click_on(env, groups, "✅ Тестовая группа")
         assert "Свои настройки: нет" in group.text
-        home = await click_on(env, group, "🎛 Настройки группы")
+        home = await click_on(env, group, "🎛️ Настройки группы")
         assert "Своих настроек нет" in home.text
         texts = [b.text for b in all_buttons(home)]
         assert "🧠 Модели" in texts and "🔌 Подключение" not in texts
@@ -574,7 +574,7 @@ class TestPanelGroupSettings:
         groups = await click_on(env, message, "👥 Группы")
         group = await click_on(env, groups, "✅ Тестовая группа")
         assert "Свои настройки: 1" in group.text
-        home = await click_on(env, group, "🎛 Настройки группы")
+        home = await click_on(env, group, "🎛️ Настройки группы")
         persona = await click_on(env, home, "🎭 Персона")
         assert "как в глобальных" in persona.text
         await click_on(env, persona, "✏️ Изменить")

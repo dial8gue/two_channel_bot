@@ -351,18 +351,6 @@ const mainButton = {
 
 // ------------------------------------------------------------------ state
 
-function summaryText() {
-  const s = state.summary;
-  const flag = (v) => (v ? "✅" : "❌");
-  return t(
-    "{model} · сбор {collection} · vision {vision} · web {web} · guest {guest} · {total} сообщ.",
-    {
-      model: s.model, collection: flag(s.collection_enabled), vision: flag(s.vision_enabled),
-      web: flag(s.web_search_enabled), guest: flag(s.guest_mode_enabled), total: s.total_messages,
-    },
-  );
-}
-
 async function loadState() {
   state = await api("state");
 }
@@ -371,13 +359,6 @@ function replaceSetting(info) {
   for (const sec of state.sections) {
     const index = sec.settings.findIndex((s) => s.key === info.key);
     if (index >= 0) sec.settings[index] = info;
-  }
-  const summaryKeys = {
-    openai_model: "model", collection_enabled: "collection_enabled", vision_enabled: "vision_enabled",
-    web_search_enabled: "web_search_enabled", guest_mode_enabled: "guest_mode_enabled",
-  };
-  if (summaryKeys[info.key]) {
-    state.summary[summaryKeys[info.key]] = info.key === "openai_model" ? info.display : info.value;
   }
   if (info.key === "analysis_period_hours") state.summary.analysis_period_hours = info.value;
 }
@@ -434,7 +415,6 @@ function homeScreen() {
   return [
     h("div", { class: "head center" },
       h("h1", {}, t("Панель управления")),
-      h("div", { class: "sub" }, summaryText()),
     ),
     section({ header: t("Настройки") }, ...state.sections.map((sec) => sectionCell(sec, null))),
     section({ header: t("Управление") },
@@ -689,7 +669,7 @@ async function groupScreen(chatId) {
     head(group.title, t("{count} сообщ. · {chat_id}", { count: group.messages, chat_id: group.chat_id })),
     section({ footer: t("Выключенный бот не собирает сообщения и не отвечает в группе.") },
       toggleCell({ title: t("Бот активен в группе"), checked: group.enabled, onToggle: toggle })),
-    section({}, navCell(t("🎛 Настройки группы"), () => groupSettingsScreen(chatId), { value: group.overridden || null })),
+    section({}, navCell(t("🎛️ Настройки группы"), () => groupSettingsScreen(chatId), { value: group.overridden || null })),
     section({}, cell({ ...iconTitle(t("🚪 Покинуть группу")), tone: "destructive", onClick: leave })),
   ];
 }
@@ -700,7 +680,7 @@ async function groupSettingsScreen(chatId) {
   const footer = t("Действуют только в этой группе. Что не задано здесь, берётся из глобальных настроек.") + " " +
     (data.overridden ? t("Своих значений: {count}.", { count: data.overridden }) : t("Своих значений пока нет."));
   const nodes = [
-    head(plain(t("🎛 Настройки группы")), data.title),
+    head(plain(t("🎛️ Настройки группы")), data.title),
     section({ footer }, ...data.sections.map((sec) => sectionCell(sec, chatId))),
   ];
   if (data.overridden) {
@@ -890,7 +870,7 @@ async function statsScreen() {
       .catch(showError),
   });
   const clearDb = cell({
-    ...iconTitle(t("🗑 Очистить базу")),
+    ...iconTitle(t("🗑️ Очистить базу")),
     tone: "destructive",
     onClick: async (button) => {
       const question = t("Удалить все сохранённые сообщения и кеш анализа? " +
@@ -913,7 +893,7 @@ async function statsScreen() {
     ),
     stats.chats.length ? section({ header: t("По чатам") }, ...stats.chats.map((c) => line(c.title, c.messages))) : null,
     section({
-      header: plain(t("🛠 Обслуживание")),
+      header: plain(t("🛠️ Обслуживание")),
       footer: t("Кеш стикеров хранит описания стикеров и GIF, чтобы не распознавать их повторно."),
     }, stickers, clearDb),
   ];

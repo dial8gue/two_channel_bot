@@ -602,7 +602,7 @@ async def group_settings_getter(dialog_manager: DialogManager, settings_service,
     title = await _scope_title(dialog_manager, chat_id)
     keys = settings_service.overridden_keys(chat_id)
     lines = [
-        tr("🎛 <b>Настройки группы «{title}»</b>", lang, title=esc(title)),
+        tr("🎛️ <b>Настройки группы «{title}»</b>", lang, title=esc(title)),
         tr("Действуют только в этой группе. Что не задано здесь, "
            "берётся из глобальных настроек.", lang),
     ]
@@ -804,7 +804,7 @@ async def on_alias_remove(callback: CallbackQuery, widget, manager: DialogManage
     if 0 <= index < len(person["aliases"]):
         alias = person["aliases"][index]
         await people_service.remove_alias(user_id, alias)
-        _set_flash(manager, _t(manager, "🗑 Удалён алиас «{alias}»", alias=esc(alias)))
+        _set_flash(manager, _t(manager, "🗑️ Удалён алиас «{alias}»", alias=esc(alias)))
 
 
 async def on_aliases_clear(callback: CallbackQuery, button: Button, manager: DialogManager):
@@ -1012,7 +1012,7 @@ def create_panel_dialog() -> Dialog:
                 ),
             ),
             Button(Tr("📊 Анализ группы"), id="grp_an", on_click=on_group_analyze, when=F["found"]),
-            Button(Tr("🎛 Настройки группы"), id="grp_settings", on_click=on_group_settings,
+            Button(Tr("🎛️ Настройки группы"), id="grp_settings", on_click=on_group_settings,
                    when=F["found"], style=PRIMARY),
             SwitchTo(Tr("🚪 Покинуть группу"), id="grp_leave", state=Panel.group_leave,
                      when=F["found"], style=DANGER),
@@ -1086,12 +1086,12 @@ def create_panel_dialog() -> Dialog:
         _window(
             Button(Tr("🔄 Обновить"), id="stats_refresh", on_click=on_refresh),
             Button(Tr("🧹 Кеш стикеров и GIF"), id="sticker_cache", on_click=on_clear_sticker_cache),
-            SwitchTo(Tr("🗑 Очистить базу"), id="to_clear_db", state=Panel.clear_db, style=DANGER),
+            SwitchTo(Tr("🗑️ Очистить базу"), id="to_clear_db", state=Panel.clear_db, style=DANGER),
             BACK_TO_MAIN,
             state=Panel.stats, getter=stats_getter,
         ),
         _window(
-            Button(Tr("🗑 Да, удалить всё"), id="clear_db_yes", on_click=on_clear_db, style=DANGER),
+            Button(Tr("🗑️ Да, удалить всё"), id="clear_db_yes", on_click=on_clear_db, style=DANGER),
             SwitchTo(Tr("Отмена"), id="clear_db_no", state=Panel.stats),
             state=Panel.clear_db, getter=_clear_db_getter,
         ),
@@ -1103,7 +1103,7 @@ async def _clear_db_getter(dialog_manager: DialogManager, **_):
     return {
         "text": _t(
             dialog_manager,
-            "🗑 <b>Очистить базу?</b>\n\n"
+            "🗑️ <b>Очистить базу?</b>\n\n"
             "Будут удалены все сохранённые сообщения и кеш анализа. "
             "Настройки, группы, алиасы и полы останутся. Действие необратимо.",
         )
