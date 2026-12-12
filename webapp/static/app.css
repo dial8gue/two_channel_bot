@@ -150,7 +150,7 @@ body.android .cell { min-height: 48px; }
 }
 .cell-body { flex: 1; min-width: 0; padding: 10px 0; }
 .cell-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cell-title.wrap { white-space: normal; }
+.cell-title.wrap { white-space: pre-line; }
 .cell-subtitle {
   display: block;
   margin-top: 2px;

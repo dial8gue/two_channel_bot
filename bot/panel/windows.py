@@ -1143,6 +1143,9 @@ def _window(*widgets, state, getter) -> Window:
 
 def create_panel_dialog() -> Dialog:
     """Build the admin panel dialog."""
+    # Imported here: the broadcast windows reuse the helpers of this module
+    from bot.panel.broadcast_windows import broadcast_windows
+
     return Dialog(
         _window(
             Group(
@@ -1160,6 +1163,7 @@ def create_panel_dialog() -> Dialog:
                 SwitchTo(Tr("👥 Группы"), id="to_groups", state=Panel.groups),
                 SwitchTo(Tr("🏷️ Люди"), id="to_people", state=Panel.people),
             ),
+            SwitchTo(Tr("📢 Рассылка"), id="to_broadcast", state=Panel.broadcast),
             WebApp(Tr("🖥 Mini App"), url=Format("{webapp_url}"), id="webapp", when=F["webapp_url"]),
             Button(Tr("✖️ Закрыть"), id="close", on_click=on_close),
             state=Panel.main, getter=main_getter,
@@ -1361,6 +1365,7 @@ def create_panel_dialog() -> Dialog:
             SwitchTo(Tr("Отмена"), id="thr_user_clear_no", state=Panel.thread_user),
             state=Panel.thread_user_clear, getter=thread_user_clear_getter,
         ),
+        *broadcast_windows(),
         on_start=on_dialog_start,
     )
 

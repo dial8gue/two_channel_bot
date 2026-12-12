@@ -36,10 +36,15 @@ PY_FILES = [
     "webapp/server.py",
     "services/settings_service.py",
     "services/people_service.py",
+    "services/broadcast_service.py",
+    "bot/panel/broadcast_windows.py",
+    "bot/broadcast_sender.py",
 ]
 # Files where every Russian literal must go through translation
 STRICT_PY_FILES = [
     "bot/panel/windows.py",
+    "bot/panel/broadcast_windows.py",
+    "bot/broadcast_sender.py",
     "bot/panel/router.py",
     "bot/routers/group_panel_router.py",
     "webapp/server.py",

@@ -717,4 +717,209 @@ EN = {
         "🙋 <a href=\"tg://user?id={user_id}\">{name}</a> asks for access to threads.",
     "✅ Доступ разрешён": "✅ Access allowed",
     "⛔ Пользователь заблокирован": "⛔ User blocked",
+    # Broadcasts (panel, Mini App, report to the admin)
+    '📢 Рассылка':
+        '📢 Broadcast',
+    'Рассылка не найдена.':
+        'Broadcast not found.',
+    'Неизвестные получатели.':
+        'Unknown recipients.',
+    'Рассылка недоступна':
+        'Broadcasts are unavailable',
+    'Напиши текст объявления.':
+        'Write the text of the announcement.',
+    'Слишком длинный текст: максимум {max} символов.':
+        'The text is too long: {max} characters at most.',
+    'Некому отправлять: список получателей пуст.':
+        'Nobody to send to: the recipient list is empty.',
+    'Предыдущая рассылка ещё отправляется, дождись её окончания.':
+        'The previous broadcast is still being sent, wait until it ends.',
+    'Рассылка ещё идёт, дождись её окончания.':
+        'The broadcast is still running, wait until it ends.',
+    'Удалять нечего: доставленных сообщений нет.':
+        'Nothing to delete: no messages were delivered.',
+    'выбранные пользователи':
+        'selected users',
+    '🗑️ удалена':
+        '🗑️ deleted',
+    '📢 <b>Рассылка</b>\n\nОбъявление уйдёт как есть: текст с форматированием, фото, видео, файл или альбом.\n\n«Все группы» — включённые группы, кроме ждущих разрешения. «Все пользователи» — все, кто писал боту в личку, кроме заблокированных и ждущих доступа к тредам и тех, кто заблокировал бота.\n\nКому отправить?':
+        '📢 <b>Broadcast</b>\n\nThe announcement is sent as is: formatted text, photo, video, file or album.\n\n"All groups" are enabled groups except those waiting for approval. "All users" are everyone who wrote to the bot in private, except users blocked or waiting for access to threads and those who blocked the bot.\n\nWho should get it?',
+    '✏️ <b>Пришли объявление</b>\nКому: {whom}\n\nОтправь сюда сообщение так, как его должны увидеть получатели: текст с форматированием, фото, видео, файл, голосовое или альбом. Бот скопирует его без пометки «переслано».':
+        '✏️ <b>Send the announcement</b>\nTo: {whom}\n\nSend a message here exactly as recipients should see it: formatted text, photo, video, file, voice message or album. The bot copies it without the "forwarded" label.',
+    '📢 <b>Проверь рассылку</b>\n\nСообщение: {message}\nКому: {whom}\nПолучателей: {count}\n<blockquote expandable>{names}</blockquote>\nЧтобы заменить объявление, просто пришли другое сообщение. Не удаляй его из чата, пока рассылка не закончится.':
+        '📢 <b>Check the broadcast</b>\n\nMessage: {message}\nTo: {whom}\nRecipients: {count}\n<blockquote expandable>{names}</blockquote>\nTo replace the announcement, just send another message. Do not delete it from the chat until the broadcast is over.',
+    'все группы':
+        'all groups',
+    'выбранные группы':
+        'selected groups',
+    'все пользователи':
+        'all users',
+    '⏳ отправляется':
+        '⏳ sending',
+    '✅ отправлена':
+        '✅ sent',
+    '⚠️ прервана':
+        '⚠️ interrupted',
+    '🧹 удаляется':
+        '🧹 deleting',
+    '☑️ <b>Выбери группы</b>\nНажми на группу, чтобы отметить её. ⛔ — бот выключен, ⏳ — ждёт разрешения.':
+        '☑️ <b>Choose groups</b>\nTap a group to mark it. ⛔ — the bot is off, ⏳ — waiting for approval.',
+    '☑️ <b>Выбери пользователей</b>\nНажми на человека, чтобы отметить его, или пришли часть имени, @username или id для поиска. 🚫 — заблокировал бота.':
+        '☑️ <b>Choose users</b>\nTap a person to mark them, or send a part of the name, @username or id to search. 🚫 — blocked the bot.',
+    'Отмечено: {count}':
+        'Marked: {count}',
+    '➡️ Далее ({count})':
+        '➡️ Next ({count})',
+    '📌 Закрепить в группах: {state}':
+        '📌 Pin in groups: {state}',
+    '🚀 Отправить ({count})':
+        '🚀 Send ({count})',
+    '📜 <b>История рассылок</b>\nПоследние {count}. Нажми, чтобы открыть.':
+        '📜 <b>Broadcast history</b>\nThe last {count}. Tap one to open it.',
+    '📜 <b>История рассылок</b>\n\nРассылок ещё не было.':
+        '📜 <b>Broadcast history</b>\n\nNo broadcasts yet.',
+    '📢 <b>Рассылка #{id}</b> · {when}':
+        '📢 <b>Broadcast #{id}</b> · {when}',
+    'Статус: {status}':
+        'Status: {status}',
+    'Кому: {whom}':
+        'To: {whom}',
+    'Сообщение: {message}':
+        'Message: {message}',
+    'Доставлено: {sent} из {total}':
+        'Delivered: {sent} of {total}',
+    'Ошибок: {failed} · недоступны: {blocked}':
+        'Errors: {failed} · unreachable: {blocked}',
+    '🗑️ <b>Удалить рассылку #{id} у всех?</b>\n\nБот удалит доставленные сообщения в группах и личках ({count}). Telegram позволяет это только в течение 48 часов после отправки.':
+        '🗑️ <b>Delete broadcast #{id} for everyone?</b>\n\nThe bot will delete the delivered messages in groups and private chats ({count}). Telegram allows this only within 48 hours after sending.',
+    '⏳ Сейчас идёт рассылка, новую можно начать после неё.':
+        '⏳ A broadcast is running now, a new one can start after it.',
+    '👥 Все группы ({count})':
+        '👥 All groups ({count})',
+    '☑️ Выбрать группы':
+        '☑️ Choose groups',
+    '👤 Все пользователи ({count})':
+        '👤 All users ({count})',
+    '☑️ Выбрать пользователей':
+        '☑️ Choose users',
+    'Список пуст.':
+        'The list is empty.',
+    'альбом, файлов: {count}':
+        'album, files: {count}',
+    'и ещё {count}':
+        'and {count} more',
+    'Рассылка запущена. Когда она закончится, сюда придёт отчёт.':
+        'The broadcast has started. A report will come here when it is over.',
+    'В очереди: {count}':
+        'Queued: {count}',
+    'Не отправлено (прервана): {count}':
+        'Not sent (interrupted): {count}',
+    'Закреплено: {count}':
+        'Pinned: {count}',
+    'Удалено: {count}':
+        'Deleted: {count}',
+    '<b>Проблемы</b> ({count})':
+        '<b>Problems</b> ({count})',
+    '<i>Telegram даёт удалить сообщения только в течение 48 часов после отправки.</i>':
+        '<i>Telegram allows deleting messages only within 48 hours after sending.</i>',
+    'Удаление запущено. Нажми «Обновить», чтобы увидеть результат.':
+        'Deletion has started. Tap "Refresh" to see the result.',
+    '📜 История':
+        '📜 History',
+    '⬅️ Рассылка':
+        '⬅️ Broadcast',
+    '🗑️ Удалить у всех':
+        '🗑️ Delete for everyone',
+    '⬅️ История':
+        '⬅️ History',
+    '🗑️ Да, удалить':
+        '🗑️ Yes, delete',
+    '❌ Не удалось начать рассылку, подробности в логах.':
+        '❌ Could not start the broadcast, see the logs for details.',
+    '✅ Отметить все':
+        '✅ Mark all',
+    '▫️ Снять все':
+        '▫️ Unmark all',
+    '📢 <b>Рассылка #{id} завершена</b>\nДоставлено: {sent} из {total}\nОшибок: {failed} · недоступны: {blocked}':
+        '📢 <b>Broadcast #{id} is over</b>\nDelivered: {sent} of {total}\nErrors: {failed} · unreachable: {blocked}',
+    'Подробности: /admin → 📢 Рассылка → История':
+        'Details: /admin → 📢 Broadcast → History',
+    'Все группы':
+        'All groups',
+    'Выбранные группы':
+        'Selected groups',
+    'Все пользователи':
+        'All users',
+    'Выбранные пользователи':
+        'Selected users',
+    '🚫 заблокировал бота':
+        '🚫 blocked the bot',
+    '⛔ заблокирован в тредах':
+        '⛔ blocked in threads',
+    '⏳ ждёт доступа к тредам':
+        '⏳ waiting for access to threads',
+    'писал {date}':
+        'wrote {date}',
+    'Текст объявления':
+        'Announcement text',
+    'Отправить ({count})':
+        'Send ({count})',
+    'Группы · отмечено {count}':
+        'Groups · marked {count}',
+    'Пользователи · отмечено {count}':
+        'Users · marked {count}',
+    'Имя, @username или id':
+        'Name, @username or id',
+    'Бот закрепит объявление без отдельного уведомления. Нужно право закреплять сообщения.':
+        'The bot pins the announcement without a separate notification. It needs the right to pin messages.',
+    '📌 Закрепить в группах':
+        '📌 Pin in groups',
+    'Отправить объявление: {whom}, получателей: {count}?':
+        'Send the announcement: {whom}, recipients: {count}?',
+    'Отправить':
+        'Send',
+    'Рассылка запущена, отчёт придёт в чат с ботом':
+        'The broadcast has started, the report will come to the bot chat',
+    'Объявление':
+        'Announcement',
+    'Из Mini App уходит только текст. Фото, видео, файлы и форматирование — через /admin → 📢 Рассылка в чате с ботом.':
+        'The Mini App sends text only. Photos, videos, files and formatting go through /admin → 📢 Broadcast in the bot chat.',
+    'Кому':
+        'To',
+    'Рассылок ещё не было.':
+        'No broadcasts yet.',
+    'Последние {count}.':
+        'The last {count}.',
+    'Статус':
+        'Status',
+    'Доставлено':
+        'Delivered',
+    '{sent} из {total}':
+        '{sent} of {total}',
+    'Ошибок':
+        'Errors',
+    'Недоступны':
+        'Unreachable',
+    'В очереди':
+        'Queued',
+    'Не отправлено':
+        'Not sent',
+    'Закреплено':
+        'Pinned',
+    'Удалено':
+        'Deleted',
+    'Удалить доставленные сообщения рассылки #{id} у всех ({count})? Telegram позволяет это только в течение 48 часов после отправки.':
+        'Delete the delivered messages of broadcast #{id} for everyone ({count})? Telegram allows this only within 48 hours after sending.',
+    'Удаление запущено':
+        'Deletion has started',
+    'Рассылка #{id}':
+        'Broadcast #{id}',
+    'Сообщение':
+        'Message',
+    'Итог':
+        'Result',
+    'Проблемы · {count}':
+        'Problems · {count}',
+    'Telegram даёт удалить сообщения только в течение 48 часов после отправки.':
+        'Telegram allows deleting messages only within 48 hours after sending.',
 }

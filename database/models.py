@@ -146,3 +146,46 @@ class ThreadUserModel:
     status: str  # allowed | blocked | pending
     name: Optional[str] = None
     updated_at: Optional[datetime] = None
+
+
+@dataclass
+class PrivateUserModel:
+    """Someone who wrote to the bot in a private chat (a broadcast recipient)."""
+    user_id: int
+    name: Optional[str] = None
+    username: Optional[str] = None
+    first_seen: Optional[datetime] = None
+    last_seen: Optional[datetime] = None
+    # False once the user blocked the bot
+    is_active: bool = True
+
+
+@dataclass
+class BroadcastModel:
+    """One announcement sent to groups or private chats."""
+    id: int
+    created_at: datetime
+    kind: str  # copy (a message from the admin's chat) | text
+    audience: str  # all_groups | groups | all_users | users
+    status: str  # sending | done | interrupted | deleting | deleted
+    source_chat_id: Optional[int] = None
+    source_message_ids: list = field(default_factory=list)
+    text: Optional[str] = None
+    preview: str = ""
+    content_type: str = "text"
+    pin: bool = False
+    total: int = 0
+    finished_at: Optional[datetime] = None
+
+
+@dataclass
+class BroadcastDeliveryModel:
+    """Delivery of a broadcast to one chat."""
+    broadcast_id: int
+    chat_id: int
+    title: str
+    target: str  # group | user
+    status: str  # queued | sent | failed | blocked | deleted
+    message_ids: list = field(default_factory=list)
+    error: Optional[str] = None
+    pinned: bool = False

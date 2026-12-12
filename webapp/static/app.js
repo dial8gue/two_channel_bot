@@ -97,13 +97,13 @@ function versionAtLeast(version) {
   return Boolean(tg && tg.isVersionAtLeast && tg.isVersionAtLeast(version));
 }
 
-/** Native popup with a red confirm button and Cancel. */
-function confirmAction(message, okText) {
+/** Native popup with a confirm button (red unless type is "default") and Cancel. */
+function confirmAction(message, okText, type = "destructive") {
   return new Promise((resolve) => {
     if (versionAtLeast("6.2") && tg.showPopup) {
       tg.showPopup({
         message,
-        buttons: [{ id: "ok", type: "destructive", text: okText }, { type: "cancel" }],
+        buttons: [{ id: "ok", type, text: okText }, { type: "cancel" }],
       }, (id) => resolve(id === "ok"));
     } else if (tg && tg.showConfirm) {
       tg.showConfirm(message, resolve);
@@ -344,6 +344,10 @@ const mainButton = {
     if (this.handler) this.handler();
   },
 
+  setText(text) {
+    if (tg && tg.MainButton && this.handler) tg.MainButton.setText(text);
+  },
+
   clear() {
     if (!tg || !tg.MainButton) return;
     if (this.handler) tg.MainButton.offClick(this.handler);
@@ -425,6 +429,7 @@ function homeScreen() {
     section({ header: t("Управление") },
       navCell(t("👥 Группы"), groupsScreen),
       navCell(t("🏷️ Люди"), peopleScreen),
+      navCell(t("📢 Рассылка"), broadcastScreen),
       navCell(t("📊 Анализ"), analyzeScreen),
       navCell(t("📈 Статистика"), statsScreen),
     ),
@@ -1000,6 +1005,246 @@ async function personScreen(userId) {
         run(button, "aliases/clear", {}, t("Алиасы удалены"));
       },
     })) : null,
+  ];
+}
+
+// ------------------------------------------------------------------ broadcasts
+
+// Labels are source strings (marked with N_), translated when drawn
+const AUDIENCES = [
+  ["all_groups", N_("Все группы")],
+  ["groups", N_("Выбранные группы")],
+  ["all_users", N_("Все пользователи")],
+  ["users", N_("Выбранные пользователи")],
+];
+const AUDIENCE_TEXT = {
+  all_groups: N_("все группы"),
+  groups: N_("выбранные группы"),
+  all_users: N_("все пользователи"),
+  users: N_("выбранные пользователи"),
+};
+const BROADCAST_STATUS = {
+  sending: N_("⏳ отправляется"),
+  done: N_("✅ отправлена"),
+  interrupted: N_("⚠️ прервана"),
+  deleting: N_("🧹 удаляется"),
+  deleted: N_("🗑️ удалена"),
+};
+// The draft survives going back and forth between screens
+const broadcastDraft = { text: "", audience: "all_groups", groups: new Set(), users: new Set(), pin: false, query: "" };
+
+function isGroupAudience(audience) {
+  return audience === "all_groups" || audience === "groups";
+}
+
+function broadcastRecipients(data, draft) {
+  switch (draft.audience) {
+    case "all_groups": return data.groups.filter((g) => g.default);
+    case "groups": return data.groups.filter((g) => draft.groups.has(g.chat_id));
+    case "all_users": return data.users.filter((u) => u.default);
+    default: return data.users.filter((u) => draft.users.has(u.user_id));
+  }
+}
+
+function groupNote(group) {
+  if (group.pending) return t("⏳ ждёт разрешения");
+  return group.enabled ? null : t("⛔ выключен");
+}
+
+function userNote(user) {
+  const parts = [];
+  if (!user.active) parts.push(t("🚫 заблокировал бота"));
+  if (user.access === "blocked") parts.push(t("⛔ заблокирован в тредах"));
+  if (user.access === "pending") parts.push(t("⏳ ждёт доступа к тредам"));
+  if (user.last_seen) parts.push(t("писал {date}", { date: user.last_seen }));
+  return parts.join(" · ");
+}
+
+async function broadcastScreen() {
+  const data = await api("broadcasts/targets");
+  const draft = broadcastDraft;
+  const max = data.max_length;
+
+  const textarea = h("textarea", { value: draft.text, placeholder: t("Текст объявления") });
+  const counter = h("span", { class: "counter" });
+  const picker = h("div");
+  const pinZone = h("div");
+  const sendText = () => t("Отправить ({count})", { count: broadcastRecipients(data, draft).length });
+  const update = () => {
+    draft.text = textarea.value;
+    const length = textarea.value.trim().length;
+    counter.textContent = `${length} / ${max}`;
+    counter.classList.toggle("over", length > max);
+    mainButton.setText(sendText());
+  };
+  textarea.addEventListener("input", update);
+
+  const pickCell = (title, subtitle, checked, onToggle) => cell({
+    title, subtitle, check: checked,
+    onClick: () => { selectionHaptic(); onToggle(); drawPicker(); update(); },
+  });
+  const toggleId = (set, id) => { if (set.has(id)) set.delete(id); else set.add(id); };
+
+  const drawPicker = () => {
+    const parts = [];
+    if (draft.audience === "groups") {
+      parts.push(data.groups.length
+        ? section({ header: t("Группы · отмечено {count}", { count: draft.groups.size }) },
+          ...data.groups.map((g) => pickCell(g.title, groupNote(g), draft.groups.has(g.chat_id),
+            () => toggleId(draft.groups, g.chat_id))))
+        : h("div", { class: "empty" }, t("Нет зарегистрированных групп.")));
+    } else if (draft.audience === "users") {
+      const needle = draft.query.trim().replace(/^@/, "").toLowerCase();
+      const found = data.users.filter((u) => !needle || u.name.toLowerCase().includes(needle)
+        || String(u.user_id).includes(needle) || (u.username || "").toLowerCase().includes(needle));
+      const more = found.length > PEOPLE_LIMIT
+        ? t("И ещё {count} — уточни поиск.", { count: found.length - PEOPLE_LIMIT }) : null;
+      parts.push(found.length
+        ? section({ header: t("Пользователи · отмечено {count}", { count: draft.users.size }), footer: more },
+          ...found.slice(0, PEOPLE_LIMIT).map((u) => pickCell(u.name, userNote(u), draft.users.has(u.user_id),
+            () => toggleId(draft.users, u.user_id))))
+        : h("div", { class: "empty" }, data.users.length ? t("Никого не нашлось.") : t("Пока никто не писал боту.")));
+    }
+    picker.replaceChildren(...parts);
+  };
+
+  const search = h("input", {
+    type: "search", value: draft.query, autocomplete: "off", placeholder: t("Имя, @username или id"),
+  });
+  search.addEventListener("input", () => { draft.query = search.value; drawPicker(); });
+  const searchZone = h("div", { class: "search" }, search);
+
+  const drawPin = () => {
+    searchZone.hidden = draft.audience !== "users";
+    pinZone.replaceChildren(isGroupAudience(draft.audience) ? section({
+      footer: t("Бот закрепит объявление без отдельного уведомления. Нужно право закреплять сообщения."),
+    }, toggleCell({
+      title: t("📌 Закрепить в группах"),
+      checked: draft.pin,
+      onToggle: (input) => { draft.pin = input.checked; selectionHaptic(); },
+    })) : "");
+  };
+
+  const counts = {
+    all_groups: data.groups.filter((g) => g.default).length,
+    all_users: data.users.filter((u) => u.default).length,
+  };
+  const audiences = AUDIENCES.map(([id, label]) => ({ id, title: t(label), value: counts[id] }));
+
+  const send = async () => {
+    const text = textarea.value.trim();
+    if (!text) throw new Error(t("Напиши текст объявления."));
+    if (text.length > max) throw new Error(t("Слишком длинный текст: максимум {max} символов.", { max }));
+    const recipients = broadcastRecipients(data, draft);
+    if (!recipients.length) throw new Error(t("Некому отправлять: список получателей пуст."));
+    const question = t("Отправить объявление: {whom}, получателей: {count}?",
+      { whom: t(AUDIENCE_TEXT[draft.audience]), count: recipients.length });
+    if (!(await confirmAction(question, t("Отправить"), "default"))) return;
+    const ids = draft.audience === "groups" ? [...draft.groups] : draft.audience === "users" ? [...draft.users] : [];
+    const card = await api("broadcasts", {
+      audience: draft.audience, ids, text, pin: isGroupAudience(draft.audience) && draft.pin, confirm: true,
+    });
+    draft.text = "";
+    draft.groups.clear();
+    draft.users.clear();
+    haptic("success");
+    toast(t("Рассылка запущена, отчёт придёт в чат с ботом"));
+    await go(() => broadcastCardScreen(card.id));
+  };
+
+  drawPicker();
+  drawPin();
+  return {
+    nodes: [
+      head(plain(t("📢 Рассылка"))),
+      data.running ? h("div", { class: "empty" }, t("⏳ Сейчас идёт рассылка, новую можно начать после неё.")) : null,
+      section({
+        header: t("Объявление"),
+        footer: h("div", { class: "footer-row" },
+          h("span", {}, t("Из Mini App уходит только текст. Фото, видео, файлы и форматирование — " +
+            "через /admin → 📢 Рассылка в чате с ботом.")), counter),
+      }, textarea),
+      radioSection(t("Кому"), audiences, draft.audience, (value) => {
+        draft.audience = value;
+        drawPicker();
+        drawPin();
+        update();
+      }),
+      pinZone,
+      searchZone,
+      picker,
+      section({}, navCell(t("📜 История"), broadcastHistoryScreen)),
+    ],
+    onShow: () => {
+      mainButton.set(sendText(), send);
+      update();
+    },
+  };
+}
+
+function broadcastStatus(status) {
+  return status in BROADCAST_STATUS ? t(BROADCAST_STATUS[status]) : status;
+}
+
+async function broadcastHistoryScreen() {
+  const { items } = await api("broadcasts");
+  const title = head(plain(t("📜 История")));
+  if (!items.length) return [title, h("div", { class: "empty" }, t("Рассылок ещё не было."))];
+  return [
+    title,
+    section({ footer: t("Последние {count}.", { count: items.length }) }, ...items.map((item) => cell({
+      title: `#${item.id} · ${item.preview || t(AUDIENCE_TEXT[item.audience])}`,
+      subtitle: `${item.created_at} · ${broadcastStatus(item.status)} · ${item.sent + item.deleted}/${item.total}`,
+      chevron: true,
+      onClick: () => go(() => broadcastCardScreen(item.id)),
+    }))),
+  ];
+}
+
+async function broadcastCardScreen(id) {
+  const card = await api(`broadcasts/${id}`);
+  const line = (label, value) => cell({ title: label, value });
+  const result = [
+    line(t("Статус"), broadcastStatus(card.status)),
+    line(t("Кому"), t(AUDIENCE_TEXT[card.audience])),
+    line(t("Доставлено"), t("{sent} из {total}", { sent: card.sent + card.deleted, total: card.total })),
+    line(t("Ошибок"), card.failed),
+    line(t("Недоступны"), card.blocked),
+  ];
+  if (card.queued) result.push(line(card.status === "sending" ? t("В очереди") : t("Не отправлено"), card.queued));
+  if (card.pin) result.push(line(t("Закреплено"), card.pinned));
+  if (card.deleted) result.push(line(t("Удалено"), card.deleted));
+
+  const actions = [cell({
+    ...iconTitle(t("🔄 Обновить")),
+    tone: "accent",
+    onClick: () => refresh(),
+  })];
+  if (card.can_delete) {
+    actions.push(cell({
+      ...iconTitle(t("🗑️ Удалить у всех")),
+      tone: "destructive",
+      onClick: async (button) => {
+        const question = t("Удалить доставленные сообщения рассылки #{id} у всех ({count})? " +
+          "Telegram позволяет это только в течение 48 часов после отправки.", { id: card.id, count: card.sent });
+        if (!(await confirmAction(question, t("Удалить")))) return;
+        busy(button, () => api(`broadcasts/${card.id}/delete`, { confirm: true }))
+          .then(() => { haptic("success"); toast(t("Удаление запущено")); return refresh(); })
+          .catch(showError);
+      },
+    }));
+  }
+
+  const message = card.kind === "text" ? card.text : card.preview;
+  return [
+    head(t("Рассылка #{id}", { id: card.id }), card.created_at),
+    message ? section({ header: t("Сообщение") }, cell({ title: message, wrap: true })) : null,
+    section({ header: t("Итог") }, ...result),
+    card.problems.length ? section({
+      header: t("Проблемы · {count}", { count: card.problems_total }),
+    }, ...card.problems.map((p) => cell({ title: p.title, subtitle: p.error, wrap: true }))) : null,
+    section({ footer: card.can_delete ? t("Telegram даёт удалить сообщения только в течение 48 часов после отправки.") : null },
+      ...actions),
   ];
 }
 

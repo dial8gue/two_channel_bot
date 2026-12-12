@@ -194,6 +194,64 @@ class DatabaseConnection:
                 )
             """)
 
+            # Everyone who wrote to the bot in a private chat (broadcast recipients)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS private_users (
+                    user_id INTEGER PRIMARY KEY,
+                    name TEXT,
+                    username TEXT,
+                    first_seen DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1
+                )
+            """)
+            # Users known from threads before this table existed. Users allowed
+            # in advance by id may have never written, so only those with
+            # topics or an access request count
+            await conn.execute("""
+                INSERT OR IGNORE INTO private_users (user_id, name, first_seen, last_seen)
+                SELECT t.user_id, u.name, MIN(t.created_at), MAX(t.last_activity_at)
+                FROM threads t LEFT JOIN thread_users u ON u.user_id = t.user_id
+                GROUP BY t.user_id
+            """)
+            await conn.execute("""
+                INSERT OR IGNORE INTO private_users (user_id, name, first_seen, last_seen)
+                SELECT user_id, name, updated_at, updated_at FROM thread_users
+                WHERE status = 'pending'
+            """)
+
+            # Broadcasts (announcements) and their delivery to each chat
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS broadcasts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at DATETIME NOT NULL,
+                    kind TEXT NOT NULL,
+                    audience TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    source_chat_id INTEGER,
+                    source_message_ids TEXT NOT NULL DEFAULT '',
+                    text TEXT,
+                    preview TEXT NOT NULL DEFAULT '',
+                    content_type TEXT NOT NULL DEFAULT 'text',
+                    pin INTEGER NOT NULL DEFAULT 0,
+                    total INTEGER NOT NULL DEFAULT 0,
+                    finished_at DATETIME
+                )
+            """)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS broadcast_deliveries (
+                    broadcast_id INTEGER NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    target TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    message_ids TEXT NOT NULL DEFAULT '',
+                    error TEXT,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (broadcast_id, chat_id)
+                )
+            """)
+
             await conn.commit()
             logger.info(f"Database initialized successfully at {self.db_path}")
             

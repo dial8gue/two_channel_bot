@@ -26,7 +26,9 @@ from database.repository import (
     GroupSettingsRepository
 )
 from database.thread_repository import ThreadRepository, ThreadUserRepository
+from database.broadcast_repository import BroadcastRepository, PrivateUserRepository
 from services.thread_service import ThreadService
+from services.broadcast_service import BroadcastService
 from services.message_service import MessageService
 from services.analysis_service import AnalysisService
 from services.admin_service import AdminService
@@ -41,6 +43,7 @@ from bot.commands import set_admin_commands, set_all_commands
 from utils.i18n import UI_LANGUAGE_KEY, resolve_lang, tr, ui_language_setting
 from bot.panel import create_panel_router
 from bot.routers.migration_router import router as migration_router
+from bot.routers.private_chat_router import router as private_chat_router
 from bot.routers.message_router import router as message_router
 from bot.routers.reaction_router import router as reaction_router
 from bot.routers.admin_router import create_admin_router
@@ -51,6 +54,7 @@ from bot.routers.guest_router import create_guest_router
 from bot.routers.thread_router import create_thread_router, ensure_topics_mode
 from bot.middlewares.collection_middleware import CollectionMiddleware
 from bot.middlewares.group_check_middleware import GroupCheckMiddleware
+from bot.middlewares.private_user_middleware import PrivateUserMiddleware
 from webapp import start_webapp
 
 
@@ -169,8 +173,9 @@ async def main() -> None:
             user_alias_repository=user_alias_repository
         )
 
+        thread_user_repository = ThreadUserRepository(db_connection)
         thread_service = ThreadService(
-            ThreadRepository(db_connection), ThreadUserRepository(db_connection), config
+            ThreadRepository(db_connection), thread_user_repository, config
         )
 
         gender_service = GenderService(user_gender_repository)
@@ -184,6 +189,15 @@ async def main() -> None:
             group_repository=group_repository,
             timezone=config.timezone
         )
+
+        broadcast_service = BroadcastService(
+            PrivateUserRepository(db_connection),
+            BroadcastRepository(db_connection),
+            admin_service,
+            thread_user_repository,
+            config,
+        )
+        await broadcast_service.interrupt_unfinished()
         
         # Runtime settings: values saved from the admin panel override .env
         settings_service = SettingsService(
@@ -225,11 +239,15 @@ async def main() -> None:
         # Group check middleware on dispatcher level (applies to ALL routers)
         group_check_middleware = GroupCheckMiddleware()
         dp.message.middleware(group_check_middleware)
+        # Everyone who writes in a private chat becomes a broadcast recipient
+        dp.message.outer_middleware(PrivateUserMiddleware())
         
         logger.info("Registering routers...")
         # Migration router goes first: its service messages would otherwise
         # be swallowed by message_router (and its collection middleware)
         dp.include_router(migration_router)
+        # Private chat block/unblock: before message_router's join/leave handlers
+        dp.include_router(private_chat_router)
         dp.include_router(message_router)
         dp.include_router(reaction_router)
         dp.include_router(create_admin_router(config))
@@ -257,6 +275,7 @@ async def main() -> None:
         dp['alias_service'] = alias_service
         dp['people_service'] = people_service
         dp['thread_service'] = thread_service
+        dp['broadcast_service'] = broadcast_service
         dp['openai_client'] = openai_client
         dp['debounce_manager'] = debounce_manager
         dp['config'] = config
@@ -318,6 +337,7 @@ async def main() -> None:
                     "analysis_service": analysis_service,
                     "people_service": people_service,
                     "thread_service": thread_service,
+                    "broadcast_service": broadcast_service,
                 },
                 host=config.webapp_host,
                 port=config.webapp_port,

@@ -18,7 +18,9 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 from aiohttp import web
 
 from bot.analysis_sender import start_analysis_in_background
+from bot.broadcast_sender import delete_broadcast, start_broadcast
 from bot.group_actions import leave_group
+from services.broadcast_service import AUDIENCES, MAX_TEXT_LENGTH, text_draft
 from services.settings_service import (
     SECTIONS, SETTINGS_BY_KEY, THREADS_SCOPE, scope_sections, scope_specs, section_specs,
 )
@@ -552,6 +554,114 @@ async def forget_thread_user(request: web.Request) -> web.Response:
 
 
 # ---------------------------------------------------------------------- #
+# Broadcasts (text only: media are sent from the chat panel)             #
+# ---------------------------------------------------------------------- #
+
+def _broadcast_service(request: web.Request):
+    service = _deps(request).get("broadcast_service")
+    if service is None:
+        raise web.HTTPNotFound(
+            text=json.dumps({"error": tr("Рассылка недоступна", _lang(request))}, ensure_ascii=False),
+            content_type="application/json",
+        )
+    return service
+
+
+def _when(value) -> Optional[str]:
+    return value.strftime("%d.%m.%Y %H:%M") if value else None
+
+
+def _broadcast_json(item: Dict[str, Any]) -> Dict[str, Any]:
+    data = dict(item)
+    data["created_at"] = _when(item.get("created_at"))
+    data["finished_at"] = _when(item.get("finished_at"))
+    return data
+
+
+async def get_broadcast_targets(request: web.Request) -> web.Response:
+    service = _broadcast_service(request)
+    users = [
+        {**user, "last_seen": _when(user["last_seen"])}
+        for user in await service.users()
+    ]
+    return web.json_response({
+        "groups": await service.groups(),
+        "users": users,
+        "running": service.running,
+        "max_length": MAX_TEXT_LENGTH,
+    })
+
+
+async def get_broadcasts(request: web.Request) -> web.Response:
+    history = await _broadcast_service(request).history()
+    return web.json_response({"items": [_broadcast_json(item) for item in history]})
+
+
+def _broadcast_id(request: web.Request) -> int:
+    try:
+        return int(request.match_info["broadcast_id"])
+    except ValueError:
+        raise _bad_request(request, "Некорректный id")
+
+
+async def _card_response(request: web.Request, service, broadcast_id: int) -> web.Response:
+    card = await service.card(broadcast_id)
+    if card is None:
+        return _fail(request, "Рассылка не найдена.", status=404)
+    return web.json_response(_broadcast_json(card))
+
+
+async def get_broadcast(request: web.Request) -> web.Response:
+    return await _card_response(request, _broadcast_service(request), _broadcast_id(request))
+
+
+async def create_broadcast(request: web.Request) -> web.Response:
+    """Start a text broadcast: {audience, ids, text, pin, confirm: true}."""
+    deps = _deps(request)
+    service = _broadcast_service(request)
+    body = await _json(request)
+    if body.get("confirm") is not True:
+        return _fail(request, "Нужно подтверждение")
+    audience = body.get("audience")
+    if audience not in AUDIENCES:
+        return _fail(request, "Неизвестные получатели.")
+    raw_ids = body.get("ids") or []
+    if not isinstance(raw_ids, list):
+        return _fail(request, "Некорректный id")
+    try:
+        ids = [int(value) for value in raw_ids]
+    except (TypeError, ValueError):
+        return _fail(request, "Некорректный id")
+    text = body.get("text")
+    try:
+        draft = text_draft(text if isinstance(text, str) else "")
+        broadcast_id = await start_broadcast(
+            deps["bot"], service, audience, ids, draft, body.get("pin") is True,
+            admin_id=deps["config"].admin_id, lang=_lang(request),
+        )
+    except ValueError as e:
+        return _error(error_text(e, _lang(request)))
+    logger.info("Broadcast started from Mini App",
+                extra={"broadcast_id": broadcast_id, "audience": audience, "admin_id": request["user_id"]})
+    return await _card_response(request, service, broadcast_id)
+
+
+async def delete_broadcast_handler(request: web.Request) -> web.Response:
+    service = _broadcast_service(request)
+    body = await _json(request)
+    if body.get("confirm") is not True:
+        return _fail(request, "Нужно подтверждение")
+    broadcast_id = _broadcast_id(request)
+    try:
+        await delete_broadcast(_deps(request)["bot"], service, broadcast_id)
+    except ValueError as e:
+        return _error(error_text(e, _lang(request)))
+    logger.info("Broadcast deletion started from Mini App",
+                extra={"broadcast_id": broadcast_id, "admin_id": request["user_id"]})
+    return await _card_response(request, service, broadcast_id)
+
+
+# ---------------------------------------------------------------------- #
 # Application                                                            #
 # ---------------------------------------------------------------------- #
 
@@ -595,6 +705,11 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     app.router.add_post("/api/threads/users/{user_id}/status", set_thread_user_status)
     app.router.add_post("/api/threads/users/{user_id}/remove", remove_thread_user)
     app.router.add_post("/api/threads/users/{user_id}/forget", forget_thread_user)
+    app.router.add_get("/api/broadcasts/targets", get_broadcast_targets)
+    app.router.add_get("/api/broadcasts", get_broadcasts)
+    app.router.add_post("/api/broadcasts", create_broadcast)
+    app.router.add_get("/api/broadcasts/{broadcast_id}", get_broadcast)
+    app.router.add_post("/api/broadcasts/{broadcast_id}/delete", delete_broadcast_handler)
     return app
 
 

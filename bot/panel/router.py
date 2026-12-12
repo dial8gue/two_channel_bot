@@ -3,7 +3,7 @@ import logging
 import re
 
 from aiogram import F, Router
-from aiogram.enums import ChatType
+from aiogram.enums import ChatType, ContentType
 from aiogram.filters import Command, CommandObject, CommandStart, ExceptionTypeFilter, Filter
 from aiogram.types import ErrorEvent, Message
 from aiogram_dialog import DialogManager, ShowMode, StartMode, setup_dialogs
@@ -23,6 +23,14 @@ logger = logging.getLogger(__name__)
 # Deep link payload: edit one setting of a group (see group_panel_router)
 GROUP_SETTING_LINK = re.compile(r"^gs_(-?\d+)_([a-z_]+)$")
 
+# Messages a person sends (text and media); everything else is a service message
+USER_CONTENT_TYPES = frozenset({
+    ContentType.TEXT, ContentType.PHOTO, ContentType.VIDEO, ContentType.ANIMATION,
+    ContentType.DOCUMENT, ContentType.AUDIO, ContentType.VOICE, ContentType.VIDEO_NOTE,
+    ContentType.STICKER, ContentType.POLL, ContentType.LOCATION, ContentType.VENUE,
+    ContentType.CONTACT, ContentType.DICE,
+})
+
 
 def group_setting_payload(chat_id: int, key: str) -> str:
     """Start payload of the link that opens a group setting input in the private chat."""
@@ -40,6 +48,9 @@ class PanelInputFilter(Filter):
     async def __call__(self, message: Message, **kwargs) -> bool:
         context = kwargs.get(CONTEXT_KEY)
         if context is None or context.state.state not in INPUT_STATES:
+            return False
+        # Service messages (e.g. a new topic) are never input
+        if message.content_type not in USER_CONTENT_TYPES:
             return False
         return not (message.text or "").startswith("/")
 
