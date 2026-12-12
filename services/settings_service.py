@@ -17,22 +17,15 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from config.settings import Config
 from services import summary_defaults
+from services.settings_spec import (  # noqa: F401  (re-exported for the UI modules)
+    KIND_BOOL, KIND_CHOICE, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
+    KIND_URL, Section, SettingSpec,
+)
 from utils.i18n import LANG_AUTO, LANG_RU, UI_LANGUAGE_KEY, LocalizedError, tr
 
 
 logger = logging.getLogger(__name__)
 
-
-# Value kinds
-KIND_BOOL = "bool"
-KIND_INT = "int"
-KIND_FLOAT = "float"
-KIND_CHOICE = "choice"
-KIND_STR = "str"
-KIND_URL = "url"
-KIND_LIST = "list"
-KIND_SECRET = "secret"
-KIND_TEXT = "text"
 
 # Words meaning "no value" for url / list settings
 _EMPTY_WORDS = {"", "-", "default", "none", "reset", "нет"}
@@ -54,51 +47,8 @@ class SettingsTargets:
     analysis_service: Any
     message_service: Any
     config: Config
-
-
-@dataclass(frozen=True)
-class Section:
-    """Group of settings shown on one screen."""
-    id: str
-    title: str
-    description: str = ""
-    # Key of the setting shown under the title in the Mini App list; "" = the first one
-    primary: str = ""
-
-
-@dataclass(frozen=True)
-class SettingSpec:
-    """Description of one runtime setting."""
-    key: str
-    label: str
-    section: str
-    kind: str
-    getter: Callable[[SettingsTargets], Any]
-    setter: Callable[[SettingsTargets, Any], None]
-    help: str = ""
-    unit: str = ""
-    presets: Tuple[Any, ...] = ()
-    choices: Tuple[Tuple[str, str], ...] = ()
-    min_value: Optional[float] = None
-    max_value: Optional[float] = None
-    # Sensitive settings are edited only in the private chat / Mini App
-    sensitive: bool = False
-    # Can be overridden for a single group (see SettingsService chat_id arguments)
-    per_group: bool = False
-    # Can be overridden in the threads profile (chat_id=THREADS_SCOPE)
-    per_thread: bool = False
-    # Str settings only: an empty value is allowed and shown with this label
-    # (e.g. "as the main model")
-    empty_label: str = ""
-    # Int settings only: 0 means "auto" = the recommended value (see ``recommend``)
-    auto: bool = False
-    # Recommended value computed from other settings: recommend(get, lang) ->
-    # (value, explanation) or None; get(key) reads a value in the same scope
-    recommend: Optional[Callable[[Callable[[str], Any], str], Optional[Tuple[Any, str]]]] = None
-
-    @property
-    def allows_text_input(self) -> bool:
-        return self.kind not in (KIND_BOOL, KIND_CHOICE)
+    # Global values of plugin settings: {plugin id: {name: value}} (see plugins.base)
+    plugins: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 SECTIONS: List[Section] = [
@@ -652,8 +602,25 @@ SETTINGS: List[SettingSpec] = [
     ),
 ]
 
+# Plugins add their own section and settings after the built-in ones
+from plugins import PLUGINS  # noqa: E402  (plugins only import services.settings_spec)
+
+for _plugin in PLUGINS:
+    SECTIONS.append(_plugin.section)
+    SETTINGS.extend(_plugin.settings)
+
 SETTINGS_BY_KEY: Dict[str, SettingSpec] = {spec.key: spec for spec in SETTINGS}
 SECTIONS_BY_ID: Dict[str, Section] = {section.id: section for section in SECTIONS}
+
+
+def main_sections() -> List[Section]:
+    """Sections of the main settings menu (without plugins)."""
+    return [section for section in SECTIONS if not section.plugin]
+
+
+def plugin_sections() -> List[Section]:
+    """Sections of installed plugins, one per plugin."""
+    return [section for section in SECTIONS if section.plugin]
 
 
 def get_spec(key: str) -> SettingSpec:
@@ -860,7 +827,7 @@ def display_value(spec: SettingSpec, value: Any, lang: str = LANG_RU) -> str:
     if kind == KIND_CHOICE:
         labels = dict(spec.choices)
         if value in labels:
-            return tr(labels[value], lang)
+            return labels[value] if spec.native_choices else tr(labels[value], lang)
     if spec.empty_label and not value:
         return tr(spec.empty_label, lang)
     if spec.auto and value == AUTO_VALUE:
@@ -1169,6 +1136,7 @@ class SettingsService:
             "per_group": spec.per_group,
             "per_thread": spec.per_thread,
             "scope": scope_name(chat_id),
+            "plugin": SECTIONS_BY_ID[spec.section].plugin,
             "options": self.options(key, chat_id, lang),
             "text_input": spec.allows_text_input,
             "recommended": self.recommendation(key, chat_id, lang),
@@ -1205,7 +1173,8 @@ class SettingsService:
         current = self.get(key, chat_id)
         result: List[Dict[str, Any]] = []
         if spec.kind == KIND_CHOICE:
-            pairs = [(value, tr(text, lang)) for value, text in spec.choices]
+            pairs = [(value, text if spec.native_choices else tr(text, lang))
+                     for value, text in spec.choices]
         elif spec.kind == KIND_BOOL:
             pairs = [(True, tr("вкл", lang)), (False, tr("выкл", lang))]
         else:

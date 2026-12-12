@@ -189,6 +189,8 @@ def create_guest_router(config: Config) -> Router:
         admin_service: AdminService,
         debounce_manager: DebounceManager,
         config: Config,
+        settings_service=None,
+        plugin_guest_handlers=(),
     ) -> None:
         """
         Handle a single Guest Mode query.
@@ -286,6 +288,14 @@ def create_guest_router(config: Config) -> Router:
                     extra={"user_id": user_id},
                 )
                 return
+
+            # Plugins may answer the query themselves (e.g. "/wiki")
+            for handler in plugin_guest_handlers or ():
+                try:
+                    if await handler(message, question, settings_service):
+                        return
+                except Exception as e:
+                    logger.error(f"Guest: plugin handler failed: {e}", exc_info=True)
 
             # 4) Optional image description (vision).
             #    Works for photos in the current message *and* in the

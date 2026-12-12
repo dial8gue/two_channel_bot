@@ -13,6 +13,7 @@ from database.models import MessageModel
 from database.repository import GroupSettingsRepository
 from openai_client.client import OpenAIClient
 from openai_client.prompts import DEFAULT_PERSONA
+from plugins import PLUGINS
 from services.analysis_service import AnalysisService
 from services.chat_summary_service import CHAT_SUMMARY_KEYS
 from services.settings_service import (
@@ -75,8 +76,10 @@ class TestRegistry:
         """Every per-group setting must be read by the client or the analysis service."""
         service_keys = {"inline_debounce_seconds", "analysis_period_hours", *CHAT_SUMMARY_KEYS}
         client_keys = set(OpenAIClient.GROUP_OVERRIDE_ATTRS)
+        # Plugins read their own settings in their handlers
+        plugin_keys = {spec.key for plugin in PLUGINS for spec in plugin.settings}
         per_group = {spec.key for spec in SETTINGS if spec.per_group}
-        assert per_group == client_keys | service_keys
+        assert per_group - plugin_keys == client_keys | service_keys
 
     def test_connection_and_global_settings_are_not_per_group(self):
         for key in ("openai_api_key", "openai_base_url", "openrouter_providers",
@@ -85,7 +88,8 @@ class TestRegistry:
 
     def test_group_sections(self):
         ids = [section.id for section in group_sections()]
-        assert ids == ["models", "analysis", "ask", "chat_memory", "vision", "web", "persona"]
+        assert ids == ["models", "analysis", "ask", "chat_memory", "vision", "web", "persona",
+                       "wikipedia"]
         assert [spec.key for spec in group_specs("persona")] == ["persona"]
 
 

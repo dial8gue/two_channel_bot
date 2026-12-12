@@ -42,7 +42,10 @@ from services.settings_service import SettingsService, SettingsTargets
 from openai_client.client import OpenAIClient
 from utils.cache_manager import CacheManager
 from utils.debounce_manager import DebounceManager
-from bot.commands import set_admin_commands, set_all_commands
+from bot.commands import plugin_menu_keys, set_admin_commands, set_all_commands, use_settings
+from database.plugin_repository import PluginDataRepository
+from plugins import PLUGINS
+from plugins.base import PluginContext, PluginStorage
 from utils.i18n import UI_LANGUAGE_KEY, resolve_lang, tr, ui_language_setting
 from bot.panel import create_panel_router
 from bot.panel.storage import SharedTopicStorage
@@ -264,6 +267,18 @@ async def main() -> None:
         dp.include_router(create_user_router(config))
         # Admin panel must go before the ask router, which catches all private text
         dp.include_router(create_panel_router(config))
+        # Plugin commands go before threads and ask, which take the remaining text
+        plugin_contexts = []
+        plugin_repository = PluginDataRepository(db_connection)
+        for plugin in PLUGINS:
+            context = PluginContext(config=config, storage=PluginStorage(plugin_repository, plugin.id))
+            try:
+                dp.include_router(plugin.create_router(context))
+            except Exception as e:
+                logger.error(f"Plugin '{plugin.id}' failed to start: {e}", exc_info=True)
+                continue
+            plugin_contexts.append(context)
+            logger.info(f"Plugin '{plugin.id}' loaded")
         # Thread dialogs in private chats; the admin's one-shot answers stay in ask_router
         dp.include_router(create_thread_router(config))
         # Ask router should be last - it catches all text messages
@@ -288,8 +303,13 @@ async def main() -> None:
         dp['openai_client'] = openai_client
         dp['debounce_manager'] = debounce_manager
         dp['config'] = config
+        # Guest Mode queries are offered to plugins before the model answers them
+        dp['plugin_guest_handlers'] = [
+            handler for context in plugin_contexts for handler in context.guest_handlers
+        ]
         
         # Command menus (best effort: the bot works without them)
+        use_settings(settings_service.get)
         try:
             groups = await admin_service.get_all_groups()
             await set_all_commands(
@@ -318,6 +338,15 @@ async def main() -> None:
             """A new interface language also changes the admin's menus."""
             if key == "threads_enabled" and settings_service.get(key):
                 await ensure_topics_mode(bot)
+                return
+            if key in plugin_menu_keys():
+                # A plugin was switched on or off: its commands join or leave the menus
+                groups = await admin_service.get_all_groups()
+                await set_all_commands(
+                    bot, config.admin_id, [g.chat_id for g in groups],
+                    ui_language_setting(settings_service),
+                )
+                logger.info("Command menus updated for plugins", extra={"key": key})
                 return
             if key != UI_LANGUAGE_KEY:
                 return
@@ -371,6 +400,12 @@ async def main() -> None:
             logger.info("Shutting down bot...")
             if webapp_runner is not None:
                 await webapp_runner.cleanup()
+            for context in plugin_contexts:
+                for callback in context.shutdown_callbacks:
+                    try:
+                        await callback()
+                    except Exception as e:
+                        logger.warning(f"Plugin shutdown callback failed: {e}")
             await bot.session.close()
             await db_connection.close()
             logger.info("Bot shutdown complete")

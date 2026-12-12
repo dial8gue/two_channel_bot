@@ -162,6 +162,8 @@ async def get_state(request: web.Request) -> web.Response:
             "title": tr(section.title, lang),
             "description": tr(section.description, lang),
             "primary": _primary_key(section, section_specs(section.id)),
+            # Plugin sections are listed on the "Plugins" screen, not on the home screen
+            "plugin": section.plugin,
             "settings": [settings.describe(spec.key, lang=lang) for spec in section_specs(section.id)],
         }
         for section in SECTIONS
@@ -234,6 +236,7 @@ def _group_settings_json(settings, chat_id: int, title: str, lang: str) -> Dict[
                 "title": tr(section.title, lang),
                 "description": tr(section.description, lang),
                 "primary": _primary_key(section, scope_specs(chat_id, section.id)),
+                "plugin": section.plugin,
                 "settings": [
                     settings.describe(spec.key, chat_id, lang=lang)
                     for spec in scope_specs(chat_id, section.id)

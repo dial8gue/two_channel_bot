@@ -1,0 +1,366 @@
+"""
+Handlers of the Wikipedia plugin.
+
+Replies to users stay Russian like the rest of the bot's chat answers.
+When the plugin is off in a chat its filters do not match, so the update
+goes on to the other routers as if the plugin were not installed.
+"""
+import logging
+import re
+import time
+import uuid
+from html import escape
+from typing import Dict, Optional, Tuple
+
+from aiogram import F, Router
+from aiogram.enums import ChatAction, ChatType, ParseMode
+from aiogram.filters import Command, CommandObject
+from aiogram.types import (
+    CallbackQuery,
+    Chat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+    LinkPreviewOptions,
+    Message,
+    User,
+)
+
+from plugins.base import PluginContext, PluginStorage
+from plugins.wikipedia import (
+    DEFAULT_LANGUAGE, GROUP_KEY, GUEST_KEY, LANGUAGE_KEY, LANGUAGE_NAMES, LANGUAGES, PRIVATE_KEY,
+)
+from plugins.wikipedia.service import WikipediaArticle, WikipediaService
+
+
+logger = logging.getLogger(__name__)
+
+CALLBACK_MORE = "wiki:more"
+CALLBACK_LANGUAGES = "wiki:langs"
+CALLBACK_LANGUAGE = "wiki:lang:"
+LANGUAGE_STORAGE_KEY = "language"
+GROUP_TYPES = (ChatType.GROUP, ChatType.SUPERGROUP)
+# Pause between "More" presses in one group, so a button cannot flood the chat
+GROUP_COOLDOWN_SECONDS = 3
+MAX_EXTRACT_LENGTH = 3000
+
+TEXT_FETCH_ERROR = "❌ Не удалось получить статью, попробуй позже."
+TEXT_PICK_LANGUAGE = "🌍 Выбери язык статей Википедии.\nСейчас: {language}"
+TEXT_LANGUAGE_SET = "✅ Язык статей: {language}"
+TEXT_UNKNOWN_LANGUAGE = "❌ Неизвестный язык. Доступные: {codes}"
+TEXT_GROUP_LANGUAGE = (
+    "Язык статей в группе задаёт администратор бота. "
+    "Статья на другом языке: /wiki и код языка, например /wiki en."
+)
+TEXT_COOLDOWN = "⏳ Подожди пару секунд"
+TEXT_GUEST_LANGUAGE = (
+    "Язык статей выбирается в личном чате с ботом: /wiki_lang. "
+    "Статья на другом языке: /wiki и код языка, например /wiki en."
+)
+# Guest query text (the bot's mention already removed): "/wiki", "/wiki en", "/wiki_lang"
+GUEST_COMMAND = re.compile(r"^/(wiki|wiki_lang)(?:@\w+)?(?:\s+(.*))?$", re.DOTALL | re.IGNORECASE)
+BUTTON_MORE = "🎲 Ещё"
+BUTTON_ARTICLE = "🎲 Статья"
+BUTTON_LANGUAGE = "🌍 Язык"
+BUTTON_READ = "Читать полностью"
+
+
+def is_enabled(chat: Chat, settings_service) -> bool:
+    """Whether the plugin works in this chat: private chats and groups are separate."""
+    if settings_service is None:
+        return False
+    if chat.type == ChatType.PRIVATE:
+        return bool(settings_service.get(PRIVATE_KEY))
+    if chat.type in GROUP_TYPES:
+        return bool(settings_service.get(GROUP_KEY, chat.id))
+    return False
+
+
+def _normalize(code: Optional[str]) -> str:
+    return (code or "").strip().lower().split("-")[0]
+
+
+async def user_language(storage: PluginStorage, user: User) -> str:
+    """The user's choice; before one, the Telegram app language if offered, else Russian."""
+    saved = await storage.get(user.id, LANGUAGE_STORAGE_KEY)
+    if saved in LANGUAGE_NAMES:
+        return saved
+    code = _normalize(user.language_code)
+    return code if code in LANGUAGE_NAMES else DEFAULT_LANGUAGE
+
+
+async def chat_language(chat: Chat, user: Optional[User], settings_service,
+                        storage: PluginStorage) -> str:
+    """Article language: the user's own in a private chat, the group's setting in a group."""
+    if chat.type == ChatType.PRIVATE and user is not None:
+        return await user_language(storage, user)
+    language = settings_service.get(LANGUAGE_KEY, chat.id)
+    return language if language in LANGUAGE_NAMES else DEFAULT_LANGUAGE
+
+
+def article_text(article: WikipediaArticle) -> str:
+    extract = article.extract
+    if len(extract) > MAX_EXTRACT_LENGTH:
+        extract = extract[:MAX_EXTRACT_LENGTH].rsplit(" ", 1)[0] + "…"
+    parts = [f"<b>{escape(article.title)}</b>"]
+    if extract:
+        parts.append(escape(extract))
+    parts.append(f'<a href="{escape(article.url, quote=True)}">{BUTTON_READ}</a>')
+    return "\n\n".join(parts)
+
+
+def more_callback(language: Optional[str] = None) -> str:
+    """"More" button data; with a language it keeps the one asked for in /wiki <code>."""
+    return f"{CALLBACK_MORE}:{language}" if language else CALLBACK_MORE
+
+
+def parse_more(data: Optional[str]) -> Tuple[bool, Optional[str]]:
+    """(is a "More" button, language fixed in it or None)."""
+    if data == CALLBACK_MORE:
+        return True, None
+    prefix = f"{CALLBACK_MORE}:"
+    if data and data.startswith(prefix):
+        code = data[len(prefix):]
+        return True, code if code in LANGUAGE_NAMES else None
+    return False, None
+
+
+def article_keyboard(private: bool, language: Optional[str] = None) -> InlineKeyboardMarkup:
+    row = [InlineKeyboardButton(text=BUTTON_MORE, callback_data=more_callback(language))]
+    if private:
+        row.append(InlineKeyboardButton(text=BUTTON_LANGUAGE, callback_data=CALLBACK_LANGUAGES))
+    return InlineKeyboardMarkup(inline_keyboard=[row])
+
+
+def languages_keyboard(current: str) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(
+            text=f"✅ {name}" if code == current else name,
+            callback_data=f"{CALLBACK_LANGUAGE}{code}",
+        )
+        for code, name in LANGUAGES
+    ]
+    rows = [buttons[i:i + 3] for i in range(0, len(buttons), 3)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _answer_guest(message: Message, text: str, html: bool = False,
+                        preview_url: Optional[str] = None) -> None:
+    """The single reply to a guest query (Guest Mode answers are inline results)."""
+    await message.answer_guest_query(result=InlineQueryResultArticle(
+        id=uuid.uuid4().hex,
+        title="Wikipedia",
+        input_message_content=InputTextMessageContent(
+            message_text=text,
+            parse_mode=ParseMode.HTML if html else None,
+            link_preview_options=LinkPreviewOptions(
+                is_disabled=preview_url is None, url=preview_url,
+            ),
+        ),
+    ))
+
+
+class WikipediaHandlers:
+    """Handler logic, kept apart from the router to be testable."""
+
+    def __init__(self, service: WikipediaService, storage: PluginStorage):
+        self.service = service
+        self.storage = storage
+        # chat id -> time of the last "More" in a group
+        self._last_more: Dict[int, float] = {}
+
+    async def send_article(self, message: Message, language: str, fixed: bool = False) -> None:
+        """
+        Fetch a random article and send it to the chat of ``message`` (same topic).
+
+        ``fixed``: the language was asked for explicitly, the "More" button keeps it;
+        otherwise "More" takes the chat's language at the moment it is pressed.
+        """
+        chat = message.chat
+        private = chat.type == ChatType.PRIVATE
+        keyboard = article_keyboard(private, language if fixed else None)
+        try:
+            await message.bot.send_chat_action(
+                chat.id, ChatAction.TYPING,
+                message_thread_id=message.message_thread_id if message.is_topic_message else None,
+            )
+        except Exception as e:
+            logger.debug(f"Typing action failed: {e}")
+        article = await self.service.get_random_article(language)
+        if article is None:
+            await message.answer(TEXT_FETCH_ERROR, reply_markup=keyboard, parse_mode=None)
+            return
+        await message.answer(
+            article_text(article),
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+            link_preview_options=LinkPreviewOptions(is_disabled=False, url=article.url),
+        )
+        logger.info("Wikipedia article sent", extra={"chat_id": chat.id, "language": language})
+
+    async def wiki(self, message: Message, settings_service,
+                   command: Optional[CommandObject] = None) -> None:
+        """/wiki — article in the chat's language; /wiki <code> — in that language, once."""
+        argument = _normalize(command.args if command else None)
+        if argument:
+            if argument not in LANGUAGE_NAMES:
+                await message.answer(
+                    TEXT_UNKNOWN_LANGUAGE.format(codes=", ".join(LANGUAGE_NAMES)), parse_mode=None,
+                )
+                return
+            await self.send_article(message, argument, fixed=True)
+            return
+        language = await chat_language(message.chat, message.from_user, settings_service, self.storage)
+        await self.send_article(message, language)
+
+    async def wiki_language(self, message: Message, command: Optional[CommandObject]) -> None:
+        if message.chat.type != ChatType.PRIVATE or message.from_user is None:
+            await message.answer(TEXT_GROUP_LANGUAGE, parse_mode=None)
+            return
+        argument = _normalize(command.args if command else None)
+        if argument:
+            if argument not in LANGUAGE_NAMES:
+                await message.answer(
+                    TEXT_UNKNOWN_LANGUAGE.format(codes=", ".join(LANGUAGE_NAMES)), parse_mode=None,
+                )
+                return
+            await self.storage.set(message.from_user.id, LANGUAGE_STORAGE_KEY, argument)
+            await message.answer(
+                TEXT_LANGUAGE_SET.format(language=LANGUAGE_NAMES[argument]),
+                reply_markup=self._article_button(), parse_mode=None,
+            )
+            return
+        current = await user_language(self.storage, message.from_user)
+        await message.answer(
+            TEXT_PICK_LANGUAGE.format(language=LANGUAGE_NAMES[current]),
+            reply_markup=languages_keyboard(current), parse_mode=None,
+        )
+
+    async def guest(self, message: Message, text: str, settings_service) -> bool:
+        """
+        Guest Mode: "@bot /wiki [code]" in a chat without the bot. One reply per
+        query and no buttons; the language is the user's own or the one asked for.
+        """
+        match = GUEST_COMMAND.match(text or "")
+        if match is None or settings_service is None or not settings_service.get(GUEST_KEY):
+            return False
+        if match.group(1) == "wiki_lang":
+            await _answer_guest(message, TEXT_GUEST_LANGUAGE)
+            return True
+        argument = _normalize(match.group(2))
+        if argument and argument not in LANGUAGE_NAMES:
+            await _answer_guest(message, TEXT_UNKNOWN_LANGUAGE.format(codes=", ".join(LANGUAGE_NAMES)))
+            return True
+        user = message.from_user or message.guest_bot_caller_user
+        if argument:
+            language = argument
+        elif user is not None:
+            language = await user_language(self.storage, user)
+        else:
+            language = DEFAULT_LANGUAGE
+        article = await self.service.get_random_article(language)
+        if article is None:
+            await _answer_guest(message, TEXT_FETCH_ERROR)
+            return True
+        await _answer_guest(message, article_text(article), html=True, preview_url=article.url)
+        logger.info("Wikipedia article sent to a guest query", extra={"language": language})
+        return True
+
+    @staticmethod
+    def _article_button() -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=BUTTON_ARTICLE, callback_data=CALLBACK_MORE),
+        ]])
+
+    async def more(self, callback: CallbackQuery, settings_service, admin_service=None) -> None:
+        message = callback.message
+        if not isinstance(message, Message) or not is_enabled(message.chat, settings_service):
+            await callback.answer()
+            return
+        chat = message.chat
+        if chat.type in GROUP_TYPES:
+            # Callbacks bypass GroupCheckMiddleware: respect disabled and pending groups here
+            if admin_service is not None and await admin_service.is_group_enabled(chat.id) is False:
+                await callback.answer()
+                return
+            now = time.monotonic()
+            if now - self._last_more.get(chat.id, float("-inf")) < GROUP_COOLDOWN_SECONDS:
+                await callback.answer(TEXT_COOLDOWN)
+                return
+            self._last_more[chat.id] = now
+        await callback.answer()
+        _, fixed_language = parse_more(callback.data)
+        if fixed_language:
+            await self.send_article(message, fixed_language, fixed=True)
+            return
+        language = await chat_language(chat, callback.from_user, settings_service, self.storage)
+        await self.send_article(message, language)
+
+    async def languages(self, callback: CallbackQuery, settings_service) -> None:
+        message = callback.message
+        if not isinstance(message, Message) or not is_enabled(message.chat, settings_service):
+            await callback.answer()
+            return
+        if message.chat.type != ChatType.PRIVATE:
+            await callback.answer(TEXT_GROUP_LANGUAGE, show_alert=True)
+            return
+        await callback.answer()
+        current = await user_language(self.storage, callback.from_user)
+        await message.answer(
+            TEXT_PICK_LANGUAGE.format(language=LANGUAGE_NAMES[current]),
+            reply_markup=languages_keyboard(current), parse_mode=None,
+        )
+
+    async def set_language(self, callback: CallbackQuery, settings_service) -> None:
+        message = callback.message
+        if not isinstance(message, Message) or not is_enabled(message.chat, settings_service):
+            await callback.answer()
+            return
+        if message.chat.type != ChatType.PRIVATE:
+            await callback.answer(TEXT_GROUP_LANGUAGE, show_alert=True)
+            return
+        code = (callback.data or "")[len(CALLBACK_LANGUAGE):]
+        if code not in LANGUAGE_NAMES:
+            await callback.answer()
+            return
+        await self.storage.set(callback.from_user.id, LANGUAGE_STORAGE_KEY, code)
+        text = TEXT_LANGUAGE_SET.format(language=LANGUAGE_NAMES[code])
+        await callback.answer(text)
+        try:
+            await message.edit_text(text, reply_markup=self._article_button(), parse_mode=None)
+        except Exception as e:
+            logger.debug(f"Could not edit the language picker: {e}")
+
+
+def create_wikipedia_router(context: PluginContext) -> Router:
+    service = WikipediaService()
+    context.on_shutdown(service.close)
+    handlers = WikipediaHandlers(service, context.storage)
+    context.on_guest(handlers.guest)
+    router = Router(name="plugin_wikipedia")
+
+    def enabled(message: Message, settings_service=None) -> bool:
+        return is_enabled(message.chat, settings_service)
+
+    @router.message(Command("wiki"), enabled)
+    async def on_wiki(message: Message, settings_service, command: CommandObject):
+        await handlers.wiki(message, settings_service, command)
+
+    @router.message(Command("wiki_lang"), enabled)
+    async def on_wiki_language(message: Message, command: CommandObject):
+        await handlers.wiki_language(message, command)
+
+    @router.callback_query(lambda callback: parse_more(callback.data)[0])
+    async def on_more(callback: CallbackQuery, settings_service, admin_service=None):
+        await handlers.more(callback, settings_service, admin_service)
+
+    @router.callback_query(F.data == CALLBACK_LANGUAGES)
+    async def on_languages(callback: CallbackQuery, settings_service):
+        await handlers.languages(callback, settings_service)
+
+    @router.callback_query(F.data.startswith(CALLBACK_LANGUAGE))
+    async def on_set_language(callback: CallbackQuery, settings_service):
+        await handlers.set_language(callback, settings_service)
+
+    return router

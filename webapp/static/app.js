@@ -421,18 +421,31 @@ async function resetSetting(key, chatId) {
 // ------------------------------------------------------------------ home
 
 function homeScreen() {
+  const plugins = state.sections.filter((sec) => sec.plugin);
   return [
     h("div", { class: "head center" },
       h("h1", {}, t("Панель управления")),
     ),
-    section({ header: t("Настройки") }, ...state.sections.map((sec) => sectionCell(sec, null))),
+    section({ header: t("Настройки") },
+      ...state.sections.filter((sec) => !sec.plugin).map((sec) => sectionCell(sec, null))),
     section({ header: t("Управление") },
       navCell(t("👥 Группы"), groupsScreen),
       navCell(t("🏷️ Люди"), peopleScreen),
       navCell(t("📢 Рассылка"), broadcastScreen),
+      plugins.length ? navCell(t("🧩 Плагины"), pluginsScreen) : null,
       navCell(t("📊 Анализ"), analyzeScreen),
       navCell(t("📈 Статистика"), statsScreen),
     ),
+  ];
+}
+
+// ------------------------------------------------------------------ plugins
+
+function pluginsScreen() {
+  return [
+    head(t("Плагины")),
+    section({ footer: t("Дополнительные функции бота. Каждый плагин включается и настраивается отдельно.") },
+      ...state.sections.filter((sec) => sec.plugin).map((sec) => sectionCell(sec, null))),
   ];
 }
 

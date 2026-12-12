@@ -135,6 +135,19 @@ class DatabaseConnection:
                 )
             """)
 
+            # Small key-value data of plugins (e.g. a user's choice); scope_id is
+            # a user or chat id
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS plugin_data (
+                    plugin TEXT NOT NULL,
+                    scope_id INTEGER NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    updated_at DATETIME NOT NULL,
+                    PRIMARY KEY (plugin, scope_id, key)
+                )
+            """)
+
             # Groups waiting for the admin's approval (the bot was added by someone else)
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS group_requests (

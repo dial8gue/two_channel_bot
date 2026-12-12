@@ -29,8 +29,8 @@ from bot.panel.widgets import (
 )
 from services.settings_service import (
     KIND_BOOL, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
-    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS, SECTIONS_BY_ID, THREADS_SCOPE, get_spec,
-    scope_sections, scope_specs,
+    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS_BY_ID, THREADS_SCOPE, get_spec, main_sections,
+    plugin_sections, scope_sections, scope_specs, section_specs,
 )
 from services.thread_service import ALLOWED, BLOCKED, PENDING
 from utils.i18n import error_text, tr
@@ -106,6 +106,9 @@ async def _scope_label(manager: DialogManager, chat_id: int) -> str:
 
 def _scope_back_text(manager: DialogManager, chat_id: Optional[int]) -> str:
     if chat_id is None:
+        section = SECTIONS_BY_ID.get(manager.dialog_data.get("section", ""))
+        if section and section.plugin:
+            return _t(manager, "⬅️ Плагины")
         return _t(manager, "⬅️ В меню")
     if chat_id == THREADS_SCOPE:
         return _t(manager, "⬅️ Профиль тредов")
@@ -156,21 +159,54 @@ async def main_getter(dialog_manager: DialogManager, settings_service, admin_ser
         web=flag("web_search_enabled"), guest=flag("guest_mode_enabled"),
         total=total,
     ) + _pop_flash(dialog_manager)
-    sections = [{"id": section.id, "text": tr(section.title, lang)} for section in SECTIONS]
+    sections = [{"id": section.id, "text": tr(section.title, lang)} for section in main_sections()]
     return {
         "text": text,
         "sections": sections,
+        "has_plugins": bool(plugin_sections()),
         "webapp_url": getattr(config, "webapp_url", None) or "",
     }
+
+
+# ---------------------------------------------------------------------- #
+# Plugins                                                                #
+# ---------------------------------------------------------------------- #
+
+async def plugins_getter(dialog_manager: DialogManager, settings_service, **_):
+    lang = panel_lang(dialog_manager)
+    lines, items = [], []
+    for section in plugin_sections():
+        title = tr(section.title, lang)
+        values = []
+        for spec in section_specs(section.id):
+            if spec.kind == KIND_BOOL:
+                mark = "✅" if settings_service.get(spec.key) else "❌"
+                values.append(f"{esc(tr(spec.label, lang))} {mark}")
+        suffix = f": {' · '.join(values)}" if values else ""
+        lines.append(f"• <b>{esc(title)}</b>{suffix}\n  {esc(tr(section.description, lang))}")
+        items.append({"id": section.id, "text": title})
+    text = (
+        tr("🧩 <b>Плагины</b>\n\nДополнительные функции бота. Каждый плагин включается "
+           "и настраивается отдельно.", lang)
+        + "\n\n" + "\n".join(lines)
+        + _pop_flash(dialog_manager)
+    )
+    return {"text": text, "plugins": items}
+
+
+async def on_plugin_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    manager.dialog_data.pop(SCOPE_KEY, None)
+    manager.dialog_data["section"] = item_id
+    await manager.switch_to(Panel.section)
 
 
 async def on_section_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
     # The main menu always edits global settings
     manager.dialog_data.pop(SCOPE_KEY, None)
+    manager.dialog_data["section"] = item_id
     if item_id == PERSONA_KEY:
         await manager.switch_to(Panel.persona)
         return
-    manager.dialog_data["section"] = item_id
     await manager.switch_to(Panel.section)
 
 
@@ -262,7 +298,8 @@ async def on_threads_profile(callback: CallbackQuery, button: Button, manager: D
 
 async def on_section_back(callback: CallbackQuery, button: Button, manager: DialogManager):
     if _scope(manager) is None:
-        await manager.switch_to(Panel.main)
+        section = SECTIONS_BY_ID.get(manager.dialog_data.get("section", ""))
+        await manager.switch_to(Panel.plugins if section and section.plugin else Panel.main)
     else:
         await manager.switch_to(Panel.group_settings)
 
@@ -1168,9 +1205,20 @@ def create_panel_dialog() -> Dialog:
                 SwitchTo(Tr("🏷️ Люди"), id="to_people", state=Panel.people),
             ),
             SwitchTo(Tr("📢 Рассылка"), id="to_broadcast", state=Panel.broadcast),
+            SwitchTo(Tr("🧩 Плагины"), id="to_plugins", state=Panel.plugins, when=F["has_plugins"]),
             WebApp(Tr("🖥 Mini App"), url=Format("{webapp_url}"), id="webapp", when=F["webapp_url"]),
             Button(Tr("✖️ Закрыть"), id="close", on_click=on_close),
             state=Panel.main, getter=main_getter,
+        ),
+        _window(
+            Column(
+                Select(
+                    Format("{item[text]}"), id="plg", item_id_getter=lambda x: x["id"],
+                    items="plugins", on_click=on_plugin_selected,
+                ),
+            ),
+            BACK_TO_MAIN,
+            state=Panel.plugins, getter=plugins_getter,
         ),
         _window(
             Column(

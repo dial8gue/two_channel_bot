@@ -1092,3 +1092,47 @@ async def test_non_admin_still_goes_through_debounce():
     operation_key = debounce_manager.can_execute.call_args.args[0]
     assert operation_key == "guest:7"
     debounce_manager.mark_executed.assert_awaited_once_with("guest:7")
+
+
+# --------------------------------------------------------------------------- #
+# Plugins                                                                     #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_plugin_handler_answers_instead_of_the_model():
+    """A plugin that takes the query answers it; the model is not called."""
+    handler = _extract_handler(create_guest_router(_make_config()))
+    message = _make_message(text="@mybot /wiki en")
+    openai_client = _make_openai_client()
+    settings_service = MagicMock()
+    taken = AsyncMock(return_value=True)
+
+    await handler(
+        message=message, bot=_make_bot(username="mybot"), openai_client=openai_client,
+        admin_service=_make_admin_service(), debounce_manager=_make_debounce_manager(),
+        config=_make_config(), settings_service=settings_service,
+        plugin_guest_handlers=[taken],
+    )
+
+    taken.assert_awaited_once_with(message, "/wiki en", settings_service)
+    openai_client.answer_question_simple.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_failing_or_declining_plugin_lets_the_model_answer():
+    handler = _extract_handler(create_guest_router(_make_config()))
+    message = _make_message(text="@mybot what is 2+2?")
+    openai_client = _make_openai_client()
+
+    await handler(
+        message=message, bot=_make_bot(username="mybot"), openai_client=openai_client,
+        admin_service=_make_admin_service(), debounce_manager=_make_debounce_manager(),
+        config=_make_config(),
+        plugin_guest_handlers=[AsyncMock(side_effect=RuntimeError("boom")),
+                               AsyncMock(return_value=False)],
+    )
+
+    openai_client.answer_question_simple.assert_awaited_once()

@@ -30,6 +30,7 @@ class Panel(StatesGroup):
     broadcast_history = State()
     broadcast_card = State()
     broadcast_delete = State()
+    plugins = State()
 
 
 # Windows that wait for a message from the admin

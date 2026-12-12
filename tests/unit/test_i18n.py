@@ -117,6 +117,7 @@ def html_sources():
 def registry_sources():
     from bot.commands import GROUP_COMMANDS
     from bot.panel.windows import GENDER_OPTIONS
+    from plugins import PLUGINS
     from services.settings_service import SECTIONS, SETTINGS
 
     result = []
@@ -127,10 +128,12 @@ def registry_sources():
         result += [
             label for value, label in spec.choices
             # Language names in the picker stay native
-            if not (spec.key == "ui_language" and value in ("ru", "en"))
+            if not (spec.key == "ui_language" and value in ("ru", "en")) and not spec.native_choices
         ]
     result += [label for _, label in GENDER_OPTIONS]
     result += [cmd.description for cmd in GROUP_COMMANDS]
+    # Plugin commands appear in the admin's menus, translated
+    result += [cmd.description for plugin in PLUGINS for cmd in plugin.commands]
     return [s for s in result if s and CYRILLIC.search(s)]
 
 

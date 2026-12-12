@@ -7,7 +7,7 @@ for ``auto`` Telegram picks the variant by the admin's app language
 (``language_code="ru"`` for Russian, the default variant in English).
 """
 import logging
-from typing import Iterable, List, Optional, Tuple
+from typing import Any, Callable, Iterable, List, Optional, Set, Tuple
 
 from aiogram import Bot
 from aiogram.types import (
@@ -18,10 +18,50 @@ from aiogram.types import (
     BotCommandScopeChatMember,
 )
 
+from plugins import PLUGINS
 from utils.i18n import LANG_EN, LANG_RU, UI_LANGUAGES, tr
 
 
 logger = logging.getLogger(__name__)
+
+PRIVATE_SCOPE = "private"
+GROUP_SCOPE = "group"
+
+# Reads the global value of a setting; set by bot/main.py (use_settings).
+# Without it the plugins' commands stay out of the menus.
+_setting_getter: Optional[Callable[[str], Any]] = None
+
+
+def use_settings(get: Optional[Callable[[str], Any]]) -> None:
+    """Show plugin commands according to the settings read by ``get(key)``."""
+    global _setting_getter
+    _setting_getter = get
+
+
+def plugin_menu_keys() -> Set[str]:
+    """Settings that decide which plugin commands are in the menus."""
+    return {
+        key for plugin in PLUGINS for cmd in plugin.commands
+        for key in (cmd.private_key, cmd.group_key) if key
+    }
+
+
+def plugin_commands(scope: str, lang: str = LANG_RU) -> List[BotCommand]:
+    """Commands of the plugins switched on in private chats or groups (global values)."""
+    if _setting_getter is None:
+        return []
+    result = []
+    for plugin in PLUGINS:
+        for cmd in plugin.commands:
+            key = cmd.private_key if scope == PRIVATE_SCOPE else cmd.group_key
+            try:
+                shown = bool(key) and bool(_setting_getter(key))
+            except Exception as e:
+                logger.warning(f"Could not read {key} for the command menu: {e}")
+                shown = False
+            if shown:
+                result.append(BotCommand(command=cmd.command, description=tr(cmd.description, lang)))
+    return result
 
 # Everyone in groups
 GROUP_COMMANDS: List[BotCommand] = [
@@ -37,6 +77,16 @@ PRIVATE_COMMANDS: List[BotCommand] = [
 ]
 
 
+def group_commands() -> List[BotCommand]:
+    """Everyone's menu in groups, with the plugins switched on there."""
+    return GROUP_COMMANDS + plugin_commands(GROUP_SCOPE)
+
+
+def private_commands() -> List[BotCommand]:
+    """Everyone's menu in private chats, with the plugins switched on there."""
+    return PRIVATE_COMMANDS + plugin_commands(PRIVATE_SCOPE)
+
+
 def admin_private_commands(lang: str = LANG_RU) -> List[BotCommand]:
     """The admin's menu in the private chat."""
     return [
@@ -46,6 +96,7 @@ def admin_private_commands(lang: str = LANG_RU) -> List[BotCommand]:
         BotCommand(command="ask", description=tr("Задать вопрос боту", lang)),
         BotCommand(command="clear", description=tr("Забыть историю темы", lang)),
         BotCommand(command="delete", description=tr("Удалить тему", lang)),
+        *plugin_commands(PRIVATE_SCOPE, lang),
     ]
 
 
@@ -61,6 +112,7 @@ def admin_group_commands(lang: str = LANG_RU) -> List[BotCommand]:
             BotCommand(command=cmd.command, description=tr(cmd.description, lang))
             for cmd in GROUP_COMMANDS
         ),
+        *plugin_commands(GROUP_SCOPE, lang),
     ]
 
 
@@ -117,6 +169,6 @@ async def set_all_commands(
     bot: Bot, admin_id: int, group_ids: Iterable[int], ui_language: Optional[str] = None,
 ) -> None:
     """Register command menus for all scopes."""
-    await bot.set_my_commands(commands=GROUP_COMMANDS, scope=BotCommandScopeAllGroupChats())
-    await bot.set_my_commands(commands=PRIVATE_COMMANDS, scope=BotCommandScopeAllPrivateChats())
+    await bot.set_my_commands(commands=group_commands(), scope=BotCommandScopeAllGroupChats())
+    await bot.set_my_commands(commands=private_commands(), scope=BotCommandScopeAllPrivateChats())
     await set_admin_commands(bot, admin_id, group_ids, ui_language)

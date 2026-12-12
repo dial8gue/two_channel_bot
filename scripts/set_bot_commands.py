@@ -8,6 +8,7 @@ refresh the menus without a restart.
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -15,16 +16,19 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from aiogram import Bot
 
 from bot.commands import (
-    GROUP_COMMANDS,
-    PRIVATE_COMMANDS,
     admin_group_commands,
     admin_menu_variants,
     admin_private_commands,
+    group_commands,
+    plugin_menu_keys,
+    private_commands,
     set_all_commands,
+    use_settings,
 )
 from config.settings import Config
 from database.connection import DatabaseConnection
 from database.repository import ConfigRepository, GroupRepository
+from services.settings_service import SETTINGS_BY_KEY, from_db
 from utils.i18n import UI_LANGUAGE_KEY
 
 
@@ -44,11 +48,19 @@ async def set_commands():
         await db.init_db()
         groups = await GroupRepository(db).get_all()
         # The language saved in the admin panel wins over UI_LANGUAGE from .env
-        ui_language = await ConfigRepository(db).get(UI_LANGUAGE_KEY) or config.ui_language
+        config_repository = ConfigRepository(db)
+        ui_language = await config_repository.get(UI_LANGUAGE_KEY) or config.ui_language
+        # Plugin commands follow the plugin switches saved in the admin panel
+        plugin_values = {}
+        for key in plugin_menu_keys():
+            spec = SETTINGS_BY_KEY[key]
+            raw = await config_repository.get(key)
+            plugin_values[key] = from_db(spec, raw) if raw else spec.getter(SimpleNamespace())
+        use_settings(plugin_values.get)
         await set_all_commands(bot, config.admin_id, [g.chat_id for g in groups], ui_language)
         print(f"✅ Commands set (admin group menus: {len(groups)} groups, language: {ui_language})")
-        _print("Group commands (everyone)", GROUP_COMMANDS)
-        _print("Private commands (everyone)", PRIVATE_COMMANDS)
+        _print("Group commands (everyone)", group_commands())
+        _print("Private commands (everyone)", private_commands())
         for language_code, lang in admin_menu_variants(ui_language):
             variant = language_code or "default"
             _print(f"Admin, private chat [{variant}]", admin_private_commands(lang))
