@@ -67,19 +67,6 @@ input, textarea { user-select: text; -webkit-user-select: text; }
 .head .badge { vertical-align: 3px; }
 body.android .head h1 { font-size: 22px; font-weight: 500; }
 
-.avatar {
-  width: 76px;
-  height: 76px;
-  margin: 0 auto 12px;
-  border-radius: 50%;
-  background: var(--button);
-  color: var(--button-text);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 38px;
-}
-
 /* ------------------------------------------------------------ sections */
 
 .section { margin-bottom: 24px; }

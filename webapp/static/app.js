@@ -433,8 +433,7 @@ async function resetSetting(key, chatId) {
 function homeScreen() {
   return [
     h("div", { class: "head center" },
-      h("div", { class: "avatar" }, "🤖"),
-      h("h1", {}, t("Админка")),
+      h("h1", {}, t("Панель управления")),
       h("div", { class: "sub" }, summaryText()),
     ),
     section({ header: t("Настройки") }, ...state.sections.map((sec) => sectionCell(sec, null))),
