@@ -391,12 +391,30 @@ class TestHandleMessage:
         call = bot.send_message.call_args
         assert call.args[:2] == (USER, "ответ")
         assert call.kwargs["message_thread_id"] == TOPIC
-        assert call.kwargs["reply_parameters"].message_id == message.message_id
+        # Nothing was written after the question: a plain message, no reply
+        assert "reply_parameters" not in call.kwargs
         history = await service.history(USER, TOPIC)
         assert [h.content for h in history][-2:] == [dialog[-1]["content"], "ответ"]
         assert (await service.user_card(USER))["tokens_today"] == 120
         # The topic was not named by Telegram: no rename
         bot.edit_forum_topic.assert_not_called()
+
+    async def test_reply_when_user_wrote_after_the_question(self, service, config):
+        bot = _bot()
+        message = _message(bot, user_id=ADMIN)
+        client = _client()
+
+        async def answer_while_user_writes(*args, **kwargs):
+            # The next message arrives while the question is being answered
+            service.note_incoming(ADMIN, TOPIC, message.message_id + 1)
+            return "ответ", 10
+
+        client.answer_in_thread = AsyncMock(side_effect=answer_while_user_writes)
+        await handle_thread_message(message, "q", service, client, _settings(), config)
+        answer = bot.send_message.call_args
+        assert answer.kwargs["reply_parameters"].message_id == message.message_id
+        # Other threads are not affected
+        assert service.is_latest_incoming(ADMIN, TOPIC + 1, 1)
 
     async def test_profile_overrides_are_passed(self, service, config):
         bot, client = _bot(), _client()

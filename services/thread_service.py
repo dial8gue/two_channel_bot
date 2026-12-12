@@ -87,6 +87,7 @@ class ThreadService:
         self._last_request: Dict[int, float] = {}
         self._busy_users: set = set()
         self._locks: Dict[tuple, asyncio.Lock] = {}
+        self._last_incoming: Dict[tuple, int] = {}
         self._last_cleanup = 0.0
 
     # ------------------------------------------------------------------ #
@@ -255,6 +256,16 @@ class ThreadService:
         if lock is None:
             lock = self._locks[key] = asyncio.Lock()
         return lock
+
+    def note_incoming(self, chat_id: int, thread_id: int, message_id: int) -> None:
+        """Remember the newest user message of a thread (in memory only)."""
+        key = (chat_id, thread_id)
+        if message_id > self._last_incoming.get(key, 0):
+            self._last_incoming[key] = message_id
+
+    def is_latest_incoming(self, chat_id: int, thread_id: int, message_id: int) -> bool:
+        """No newer user message arrived in the thread after this one."""
+        return self._last_incoming.get((chat_id, thread_id), message_id) <= message_id
 
     # ------------------------------------------------------------------ #
     # Threads and history                                                #

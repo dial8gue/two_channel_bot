@@ -298,6 +298,8 @@ async def handle_thread_message(
     """Answer a message in a thread (or start a thread for a message outside topics)."""
     user = message.from_user
     chat_id = message.chat.id
+    # Before any check: a rejected message ("busy") also makes the earlier answer need a reply
+    thread_service.note_incoming(chat_id, _thread_id(message) or MAIN_CHAT, message.message_id)
     access = await thread_service.check_access(user.id)
     if access != ACCESS_OK:
         await _deny(message, access, thread_service, config, settings_service)
@@ -356,8 +358,15 @@ async def handle_thread_message(
             if not answer:
                 await _reply(message, TEXT_EMPTY)
                 return
-            # A new topic: the question was sent in the main chat, no reply across topics
-            reply_to = message.message_id if _thread_id(message) == thread_id else None
+            # Reply only when the user wrote something after the question, so it is clear
+            # which question is answered. A new topic: the question is in the main chat,
+            # no reply across topics.
+            reply_to = (
+                message.message_id
+                if _thread_id(message) == thread_id
+                and not thread_service.is_latest_incoming(chat_id, thread_key, message.message_id)
+                else None
+            )
             try:
                 answer_ids = await send_answer(message.bot, chat_id, thread_id, answer, reply_to)
             except TelegramBadRequest as e:
