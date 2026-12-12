@@ -537,3 +537,75 @@ class TestWikipediaGuest:
         PLUGINS[0].create_router(context)
         assert len(context.guest_handlers) == 1
         await context.shutdown_callbacks[0]()
+
+class _FakeResponse:
+    def __init__(self, status, headers=None, data=None):
+        self.status = status
+        self.headers = headers or {}
+        self._data = data
+
+    async def json(self):
+        return self._data
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def get(self, url):
+        self.calls += 1
+        return self.responses.pop(0)
+
+
+@pytest.mark.unit
+class TestWikipediaRateLimit:
+    def _service(self, responses):
+        service = WikipediaService()
+        session = _FakeSession(responses)
+        service._get_session = AsyncMock(return_value=session)
+        return service, session
+
+    def test_user_agent_has_contact(self):
+        assert "(https://github.com/" in WikipediaService.USER_AGENT
+
+    async def test_429_pauses_requests_for_retry_after(self):
+        data = {"title": "T", "content_urls": {"desktop": {"page": "https://x"}}}
+        service, session = self._service([
+            _FakeResponse(429, {"Retry-After": "33"}),
+            _FakeResponse(200, data=data),
+        ])
+        assert await service.get_random_article("ru") is None
+        # No retry after a 429, and no requests during the pause
+        assert session.calls == 1
+        assert 30 <= service.retry_after() <= 33
+        assert await service.get_random_article("en") is None
+        assert session.calls == 1
+
+        service._blocked_until = 0
+        assert (await service.get_random_article("ru")).title == "T"
+        assert service.retry_after() == 0
+
+    async def test_429_without_header_uses_default(self):
+        service, _ = self._service([_FakeResponse(429, {"Retry-After": "soon"})])
+        await service.get_random_article("ru")
+        assert 0 < service.retry_after() <= WikipediaService.DEFAULT_RETRY_AFTER_SECONDS
+
+    async def test_other_errors_are_retried(self):
+        service, session = self._service([_FakeResponse(503), _FakeResponse(503)])
+        service.RETRY_DELAY_SECONDS = 0
+        assert await service.get_random_article("ru") is None
+        assert session.calls == 2 and service.retry_after() == 0
+
+    async def test_user_sees_the_pause(self):
+        handlers, service, _ = _handlers(article=None)
+        service.retry_after = MagicMock(return_value=25)
+        message = _message()
+        await handlers.wiki(message, _settings())
+        assert message.answer.await_args.args[0] == wiki.TEXT_RATE_LIMITED.format(seconds=25)

@@ -46,6 +46,7 @@ GROUP_COOLDOWN_SECONDS = 3
 MAX_EXTRACT_LENGTH = 3000
 
 TEXT_FETCH_ERROR = "❌ Не удалось получить статью, попробуй позже."
+TEXT_RATE_LIMITED = "⏳ Википедия просит подождать: попробуй через {seconds} сек."
 TEXT_PICK_LANGUAGE = "🌍 Выбери язык статей Википедии.\nСейчас: {language}"
 TEXT_LANGUAGE_SET = "✅ Язык статей: {language}"
 TEXT_UNKNOWN_LANGUAGE = "❌ Неизвестный язык. Доступные: {codes}"
@@ -189,7 +190,7 @@ class WikipediaHandlers:
             logger.debug(f"Typing action failed: {e}")
         article = await self.service.get_random_article(language)
         if article is None:
-            await message.answer(TEXT_FETCH_ERROR, reply_markup=keyboard, parse_mode=None)
+            await message.answer(self._failure_text(), reply_markup=keyboard, parse_mode=None)
             return
         await message.answer(
             article_text(article),
@@ -261,11 +262,18 @@ class WikipediaHandlers:
             language = DEFAULT_LANGUAGE
         article = await self.service.get_random_article(language)
         if article is None:
-            await _answer_guest(message, TEXT_FETCH_ERROR)
+            await _answer_guest(message, self._failure_text())
             return True
         await _answer_guest(message, article_text(article), html=True, preview_url=article.url)
         logger.info("Wikipedia article sent to a guest query", extra={"language": language})
         return True
+
+    def _failure_text(self) -> str:
+        """Why there is no article: the API's rate limit pause or a generic error."""
+        seconds = self.service.retry_after()
+        if isinstance(seconds, int) and seconds > 0:
+            return TEXT_RATE_LIMITED.format(seconds=seconds)
+        return TEXT_FETCH_ERROR
 
     @staticmethod
     def _article_button() -> InlineKeyboardMarkup:
