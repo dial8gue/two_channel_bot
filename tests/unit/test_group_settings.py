@@ -14,6 +14,7 @@ from database.repository import GroupSettingsRepository
 from openai_client.client import OpenAIClient
 from openai_client.prompts import DEFAULT_PERSONA
 from services.analysis_service import AnalysisService
+from services.chat_summary_service import CHAT_SUMMARY_KEYS
 from services.settings_service import (
     SETTINGS, SETTINGS_BY_KEY, SettingsService, group_sections, group_specs,
 )
@@ -72,7 +73,7 @@ def _service(rows=None):
 class TestRegistry:
     def test_per_group_keys_are_applied_somewhere(self):
         """Every per-group setting must be read by the client or the analysis service."""
-        service_keys = {"inline_debounce_seconds", "analysis_period_hours"}
+        service_keys = {"inline_debounce_seconds", "analysis_period_hours", *CHAT_SUMMARY_KEYS}
         client_keys = set(OpenAIClient.GROUP_OVERRIDE_ATTRS)
         per_group = {spec.key for spec in SETTINGS if spec.per_group}
         assert per_group == client_keys | service_keys
@@ -84,7 +85,7 @@ class TestRegistry:
 
     def test_group_sections(self):
         ids = [section.id for section in group_sections()]
-        assert ids == ["models", "analysis", "ask", "vision", "web", "persona"]
+        assert ids == ["models", "analysis", "ask", "chat_memory", "vision", "web", "persona"]
         assert [spec.key for spec in group_specs("persona")] == ["persona"]
 
 

@@ -123,7 +123,7 @@ def registry_sources():
     for section in SECTIONS:
         result += [section.title, section.description]
     for spec in SETTINGS:
-        result += [spec.label, spec.help, spec.unit]
+        result += [spec.label, spec.help, spec.unit, spec.empty_label]
         result += [
             label for value, label in spec.choices
             # Language names in the picker stay native

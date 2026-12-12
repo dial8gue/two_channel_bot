@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 from database.connection import DatabaseConnection
-from database.models import ThreadMessageModel, ThreadModel, ThreadUserModel
+from database.models import SummaryModel, ThreadMessageModel, ThreadModel, ThreadUserModel
 
 
 logger = logging.getLogger(__name__)
@@ -131,13 +131,10 @@ class ThreadRepository:
         """Forget a thread and its history."""
         conn = await self.db_connection.get_connection()
         try:
-            await conn.execute(
-                "DELETE FROM thread_messages WHERE chat_id = ? AND thread_id = ?",
-                (chat_id, thread_id),
-            )
-            await conn.execute(
-                "DELETE FROM threads WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)
-            )
+            for table in ("thread_messages", "thread_summaries", "threads"):
+                await conn.execute(
+                    f"DELETE FROM {table} WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)
+                )
             await conn.commit()
         except Exception as e:
             logger.error(f"Failed to delete thread: {e}", exc_info=True)
@@ -148,11 +145,12 @@ class ThreadRepository:
         """Forget all threads of a user (private chat id = user id). Returns their number."""
         conn = await self.db_connection.get_connection()
         try:
-            await conn.execute(
-                "DELETE FROM thread_messages WHERE chat_id IN "
-                "(SELECT chat_id FROM threads WHERE user_id = ?) OR chat_id = ?",
-                (user_id, user_id),
-            )
+            for table in ("thread_messages", "thread_summaries"):
+                await conn.execute(
+                    f"DELETE FROM {table} WHERE chat_id IN "
+                    "(SELECT chat_id FROM threads WHERE user_id = ?) OR chat_id = ?",
+                    (user_id, user_id),
+                )
             cursor = await conn.execute("DELETE FROM threads WHERE user_id = ?", (user_id,))
             await conn.commit()
             return cursor.rowcount
@@ -165,16 +163,17 @@ class ThreadRepository:
         """Forget threads without activity since ``before``. Returns their number."""
         conn = await self.db_connection.get_connection()
         try:
-            await conn.execute(
-                """
-                DELETE FROM thread_messages WHERE EXISTS (
-                    SELECT 1 FROM threads t
-                    WHERE t.chat_id = thread_messages.chat_id
-                      AND t.thread_id = thread_messages.thread_id
-                      AND t.last_activity_at < ?)
-                """,
-                (before,),
-            )
+            for table in ("thread_messages", "thread_summaries"):
+                await conn.execute(
+                    f"""
+                    DELETE FROM {table} WHERE EXISTS (
+                        SELECT 1 FROM threads t
+                        WHERE t.chat_id = {table}.chat_id
+                          AND t.thread_id = {table}.thread_id
+                          AND t.last_activity_at < ?)
+                    """,
+                    (before,),
+                )
             cursor = await conn.execute("DELETE FROM threads WHERE last_activity_at < ?", (before,))
             await conn.commit()
             return cursor.rowcount
@@ -214,16 +213,17 @@ class ThreadRepository:
             (chat_id, thread_id, role, content, _ids_to_db(message_ids), datetime.now()),
         )
 
-    async def last_messages(self, chat_id: int, thread_id: int, limit: int) -> List[ThreadMessageModel]:
-        """The last ``limit`` messages of a thread, oldest first."""
+    async def last_messages(self, chat_id: int, thread_id: int, limit: int,
+                            after_id: int = 0) -> List[ThreadMessageModel]:
+        """The last ``limit`` messages of a thread (only with id > ``after_id``), oldest first."""
         conn = await self.db_connection.get_connection()
         cursor = await conn.execute(
             """
             SELECT id, role, content, message_ids, created_at FROM thread_messages
-            WHERE chat_id = ? AND thread_id = ?
+            WHERE chat_id = ? AND thread_id = ? AND id > ?
             ORDER BY id DESC LIMIT ?
             """,
-            (chat_id, thread_id, limit),
+            (chat_id, thread_id, after_id, limit),
         )
         rows = await cursor.fetchall()
         return [
@@ -281,11 +281,60 @@ class ThreadRepository:
             for row in rows
         ]
 
+    async def count_after(self, chat_id: int, thread_id: int, after_id: int) -> int:
+        """Number of messages of a thread with id > ``after_id``."""
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT COUNT(*) AS n FROM thread_messages WHERE chat_id = ? AND thread_id = ? AND id > ?",
+            (chat_id, thread_id, after_id),
+        )
+        row = await cursor.fetchone()
+        return row["n"]
+
     async def clear_messages(self, chat_id: int, thread_id: int) -> int:
-        """Forget the history of a thread but keep the thread."""
+        """Forget the history (and its summary) of a thread but keep the thread."""
+        await self._execute(
+            "DELETE FROM thread_summaries WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)
+        )
         return await self._execute(
             "DELETE FROM thread_messages WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id)
         )
+
+    # ------------------------------------------------------------------ #
+    # Summaries                                                          #
+    # ------------------------------------------------------------------ #
+
+    async def get_summary(self, chat_id: int, thread_id: int) -> Optional[SummaryModel]:
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT summary, until_id, updated_at FROM thread_summaries "
+            "WHERE chat_id = ? AND thread_id = ?",
+            (chat_id, thread_id),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        return SummaryModel(summary=row["summary"], until_id=row["until_id"],
+                            updated_at=_dt(row["updated_at"]))
+
+    async def save_summary(self, chat_id: int, thread_id: int, summary: str, until_id: int) -> bool:
+        """
+        Store the summary of a thread. Skipped (False) when the thread was
+        forgotten meanwhile, so a late summary does not outlive its thread.
+        """
+        changed = await self._execute(
+            """
+            INSERT INTO thread_summaries (chat_id, thread_id, summary, until_id, updated_at)
+            SELECT ?, ?, ?, ?, ? WHERE EXISTS (
+                SELECT 1 FROM threads WHERE chat_id = ? AND thread_id = ?)
+            ON CONFLICT(chat_id, thread_id) DO UPDATE SET
+                summary = excluded.summary,
+                until_id = excluded.until_id,
+                updated_at = excluded.updated_at
+            """,
+            (chat_id, thread_id, summary, until_id, datetime.now(), chat_id, thread_id),
+        )
+        return changed > 0
 
 
 class ThreadUserRepository:

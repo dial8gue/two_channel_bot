@@ -537,8 +537,13 @@ async function settingScreen(key, chatId) {
       onToggle: (input) => toggleSetting(info, input, chatId),
     })));
   } else {
+    // The recommended value (computed from related settings) is a starred option
+    const rec = info.recommended;
     if (info.options.length) {
-      nodes.push(section({ footer: info.text_input ? null : info.help },
+      const footer = rec
+        ? t("⭐ Рекомендуется: {value}. {hint}", { value: rec.display, hint: rec.hint })
+        : info.text_input ? null : info.help;
+      nodes.push(section({ footer },
         ...info.options.map((option) => cell({
           title: option.text,
           check: option.current,

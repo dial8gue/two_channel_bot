@@ -108,6 +108,22 @@ class Config:
     threads_user_debounce_seconds: int = 5
     threads_user_daily_requests: int = 50
     threads_user_daily_tokens: int = 200_000
+    # Thread memory: old messages of a topic are folded into a summary
+    threads_summary_enabled: bool = False
+    threads_summary_model: str = ""  # "" = the model of the threads profile
+    threads_summary_reasoning: str = "none"  # "default" = the parameter is not sent
+    threads_summary_max_tokens: int = 1500
+    # 0 = auto: computed from the history window (services/summary_defaults.py)
+    threads_summary_batch: int = 0
+    threads_summary_max_messages: int = 0
+    # Chat memory: summary of the earlier group chat for answers to questions
+    chat_summary_enabled: bool = False
+    chat_summary_model: str = ""  # "" = the main model of the group
+    chat_summary_reasoning: str = "none"
+    chat_summary_max_tokens: int = 1500
+    # 0 = auto: computed from the context window (services/summary_defaults.py)
+    chat_summary_batch: int = 0
+    chat_summary_max_messages: int = 0
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -213,6 +229,33 @@ class Config:
         threads_user_daily_tokens = cls._get_int_env(
             "THREADS_USER_DAILY_TOKENS", default=cls.threads_user_daily_tokens
         )
+        summary = {}
+        for prefix in ("threads", "chat"):
+            env = prefix.upper()
+            summary[f"{prefix}_summary_enabled"] = cls._get_bool_env(
+                f"{env}_SUMMARY_ENABLED", default=getattr(cls, f"{prefix}_summary_enabled")
+            )
+            model = (os.getenv(f"{env}_SUMMARY_MODEL") or "").strip()
+            summary[f"{prefix}_summary_model"] = "" if model.lower() in ("", "-", "default") else model
+            summary[f"{prefix}_summary_reasoning"] = cls._get_summary_reasoning_env(
+                f"{env}_SUMMARY_REASONING", default=getattr(cls, f"{prefix}_summary_reasoning")
+            )
+            key = f"{prefix}_summary_max_tokens"
+            summary[key] = cls._get_int_env(key.upper(), default=getattr(cls, key))
+            cls._validate_positive(key.upper(), summary[key])
+            for name in ("batch", "max_messages"):
+                # Empty, "auto" or 0 = computed from the history / context window
+                key = f"{prefix}_summary_{name}"
+                raw = (os.getenv(key.upper()) or "").strip().lower()
+                if raw in ("", "auto"):
+                    summary[key] = 0
+                    continue
+                try:
+                    summary[key] = int(raw)
+                except ValueError:
+                    raise ValueError(f"{key.upper()} must be a whole number or 'auto', got: {raw}")
+                if summary[key] < 0:
+                    raise ValueError(f"Parameter '{key.upper()}' must not be negative, got: {raw}")
         cls._validate_positive("THREADS_HISTORY_MESSAGES", threads_history_messages)
         cls._validate_positive("THREADS_RETENTION_DAYS", threads_retention_days)
         for key, value in (
@@ -316,7 +359,17 @@ class Config:
             threads_user_debounce_seconds=threads_user_debounce_seconds,
             threads_user_daily_requests=threads_user_daily_requests,
             threads_user_daily_tokens=threads_user_daily_tokens,
+            **summary,
         )
+
+    @staticmethod
+    def _get_summary_reasoning_env(key: str, default: str) -> str:
+        """Reasoning effort of summaries: "default" (not sent) or an effort level."""
+        value = (os.getenv(key) or "").strip().lower() or default
+        valid = {"default", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
+        if value not in valid:
+            raise ValueError(f"{key} must be one of {sorted(valid)}, got: {value}")
+        return value
     
     @staticmethod
     def _get_reasoning_effort_env(key: str) -> Optional[str]:

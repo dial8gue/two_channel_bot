@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from config.settings import Config
+from services import summary_defaults
 from utils.i18n import LANG_AUTO, LANG_RU, UI_LANGUAGE_KEY, LocalizedError, tr
 
 
@@ -37,6 +38,10 @@ KIND_TEXT = "text"
 _EMPTY_WORDS = {"", "-", "default", "none", "reset", "нет"}
 _TRUE_WORDS = {"1", "true", "on", "yes", "да", "вкл"}
 _FALSE_WORDS = {"0", "false", "off", "no", "нет", "выкл"}
+
+# Value and words of "auto" for settings with ``auto``
+AUTO_VALUE = summary_defaults.AUTO
+_AUTO_WORDS = {"0", "auto", "авто", "default"}
 
 MAX_STR_LENGTH = 200
 MAX_PERSONA_LENGTH = 2000
@@ -82,6 +87,14 @@ class SettingSpec:
     per_group: bool = False
     # Can be overridden in the threads profile (chat_id=THREADS_SCOPE)
     per_thread: bool = False
+    # Str settings only: an empty value is allowed and shown with this label
+    # (e.g. "as the main model")
+    empty_label: str = ""
+    # Int settings only: 0 means "auto" = the recommended value (see ``recommend``)
+    auto: bool = False
+    # Recommended value computed from other settings: recommend(get, lang) ->
+    # (value, explanation) or None; get(key) reads a value in the same scope
+    recommend: Optional[Callable[[Callable[[str], Any], str], Optional[Tuple[Any, str]]]] = None
 
     @property
     def allows_text_input(self) -> bool:
@@ -95,6 +108,9 @@ SECTIONS: List[Section] = [
     Section("analysis", "📝 Анализ", "Параметры /analyze и /anal."),
     Section("ask", "💬 Ответы", "Параметры ответов на вопросы и упоминания.",
             primary="inline_context_messages"),
+    Section("chat_memory", "📚 Память чата",
+            "Резюме ранней переписки группы: при ответах бот помнит больше, чем окно контекста.",
+            primary="chat_summary_enabled"),
     Section("vision", "🖼️ Vision", "Распознавание картинок, стикеров и GIF."),
     Section("web", "🌐 Web Search", "Поиск в интернете через OpenRouter."),
     Section("guest", "👤 Guest Mode", "Ответы в чатах, где бота нет."),
@@ -102,6 +118,10 @@ SECTIONS: List[Section] = [
     Section("new_groups", "🔐 Новые группы", "Что делать, когда бота добавляет в группу не админ."),
     Section("threads", "🧵 Треды", "Диалоги с ботом в темах личного чата: доступ, история и лимиты.",
             primary="threads_access"),
+    Section("thread_memory", "🧾 Память тредов",
+            "Резюме длинных диалогов в темах: старые сообщения сжимаются, модель получает "
+            "резюме и последние сообщения.",
+            primary="threads_summary_enabled"),
     Section("data", "🗄️ Данные", "Сбор и хранение сообщений."),
     Section("interface", "🌍 Язык", "Язык панели, Mini App и меню команд админа."),
 ]
@@ -137,6 +157,64 @@ def _set_analysis_period(t: SettingsTargets, value: int) -> None:
 def _cfg(t: SettingsTargets, attr: str) -> Any:
     """Config value; test configs may lack newer fields, then the class default is used."""
     return getattr(t.config, attr, getattr(Config, attr))
+
+
+def _threads_sizes(get: Callable[[str], Any]) -> Tuple[int, int, int]:
+    """(history, step, messages per compression) with auto values filled in."""
+    history = int(get("threads_history_messages"))
+    batch, max_messages = summary_defaults.resolve_threads(
+        history, int(get("threads_summary_batch") or 0),
+        int(get("threads_summary_max_messages") or 0),
+    )
+    return history, batch, max_messages
+
+
+def _chat_sizes(get: Callable[[str], Any]) -> Tuple[int, int, int]:
+    """(context, step, messages per update) with auto values filled in."""
+    context = int(get("inline_context_messages"))
+    batch, max_messages = summary_defaults.resolve_chat(
+        context, int(get("chat_summary_batch") or 0), int(get("chat_summary_max_messages") or 0),
+    )
+    return context, batch, max_messages
+
+
+def _recommend_threads_batch(get: Callable[[str], Any], lang: str) -> Tuple[int, str]:
+    history, batch, _ = _threads_sizes(get)
+    low, high = summary_defaults.threads_batch(history), summary_defaults.threads_batch(history * 2)
+    return summary_defaults.threads_batch(history), tr(
+        "При «Истории» {history} модель видит резюме и от {history} до {window} последних "
+        "сообщений, сжатие — примерно раз в {turns} отв. Разумно от {low} до {high}: больше — "
+        "реже сжатия и дольше работает кэш, но длиннее каждый запрос. Самый большой запрос — "
+        "резюме и {window} сообщений, он должен помещаться в контекст модели.",
+        lang, history=history, window=history + batch, turns=max(batch // 2, 1), low=low, high=high,
+    )
+
+
+def _recommend_chat_batch(get: Callable[[str], Any], lang: str) -> Tuple[int, str]:
+    context, batch, _ = _chat_sizes(get)
+    low, high = max(context, 10), max(context * 3, 30)
+    return summary_defaults.chat_batch(context), tr(
+        "При «Контексте» {context} вопрос без цитаты видит резюме и от {context} до {window} "
+        "последних сообщений чата. Резюме обновляется при вопросе, если после него накопилось "
+        "{window} сообщений. Разумно от {low} до {high}: больше — реже обновления, но длиннее "
+        "каждый запрос.",
+        lang, context=context, window=context + batch, low=low, high=high,
+    )
+
+
+def _recommend_max_messages(sizes, auto_value: Callable[[int], int]):
+    def recommend(get: Callable[[str], Any], lang: str) -> Tuple[int, str]:
+        _, batch, current = sizes(get)
+        text = tr(
+            "Обычное сжатие берёт около {batch} сообщений, запас нужен, когда их накопилось "
+            "больше (первое включение, долгий перерыв). Меньше {minimum} — часть сообщений "
+            "пропускается при каждом сжатии.",
+            lang, batch=batch, minimum=batch + 2,
+        )
+        if current < batch + 2:
+            text += " " + tr("⚠️ Сейчас значение меньше, сообщения теряются.", lang)
+        return auto_value(batch), text
+    return recommend
 
 
 def _base_url_value(t: SettingsTargets) -> str:
@@ -262,6 +340,66 @@ SETTINGS: List[SettingSpec] = [
         help="Пауза между вопросами одного пользователя.",
         unit="сек", presets=(30, 60, 600, 3600), min_value=1, max_value=7 * 24 * 3600,
         per_group=True,
+    ),
+    # --- Chat memory ---
+    SettingSpec(
+        key="chat_summary_enabled", label="Резюме чата", section="chat_memory", kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "chat_summary_enabled")),
+        setter=_set_attr("config", "chat_summary_enabled"),
+        help="Сжимать раннюю переписку группы в резюме. Вопрос о чате получает резюме и все "
+             "сообщения после него. Резюме обновляется только при вопросах о чате, на общие "
+             "вопросы не тратится.",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="chat_summary_model", label="Модель", section="chat_memory", kind=KIND_STR,
+        getter=lambda t: _cfg(t, "chat_summary_model"),
+        setter=_set_attr("config", "chat_summary_model"),
+        help="Модель, которая пишет резюме. По умолчанию основная модель группы.",
+        presets=("",), empty_label="как основная",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="chat_summary_reasoning", label="reasoning", section="chat_memory", kind=KIND_CHOICE,
+        getter=lambda t: _cfg(t, "chat_summary_reasoning"),
+        setter=_set_attr("config", "chat_summary_reasoning"),
+        help="Рассуждения модели при сжатии. none — дешевле и быстрее. " + _REASONING_HELP,
+        choices=_REASONING_CHOICES,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="chat_summary_max_tokens", label="Размер резюме", section="chat_memory", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "chat_summary_max_tokens"),
+        setter=_set_attr("config", "chat_summary_max_tokens"),
+        help="Примерный объём резюме. Оно уходит модели с каждым ответом о чате, "
+             "поэтому больше — дороже каждый такой ответ.",
+        unit="ток.", presets=(500, 1000, 1500, 3000), min_value=100, max_value=20_000,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="chat_summary_batch", label="Шаг обновления", section="chat_memory", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "chat_summary_batch"),
+        setter=_set_attr("config", "chat_summary_batch"),
+        help="Между обновлениями вопрос без цитаты видит от «Контекста» до «Контекст» + шаг "
+             "последних сообщений. Когда после резюме их накопится «Контекст» + шаг, всё, кроме "
+             "последних «Контекста», сжимается в резюме.",
+        unit="сообщ.", presets=(0, 10, 20, 30, 50),
+        min_value=summary_defaults.CHAT_BATCH_LIMITS[0],
+        max_value=summary_defaults.CHAT_BATCH_LIMITS[1],
+        per_group=True, recommend=_recommend_chat_batch, auto=True,
+    ),
+    SettingSpec(
+        key="chat_summary_max_messages", label="Сообщений за раз", section="chat_memory",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "chat_summary_max_messages"),
+        setter=_set_attr("config", "chat_summary_max_messages"),
+        help="Сколько сообщений одно обновление отправляет модели. Если накопилось больше "
+             "(например, при первом включении), самые старые пропускаются.",
+        unit="сообщ.", presets=(0, 100, 300, 500, 1000),
+        min_value=summary_defaults.CHAT_MAX_MESSAGES_LIMITS[0],
+        max_value=summary_defaults.CHAT_MAX_MESSAGES_LIMITS[1],
+        per_group=True, auto=True,
+        recommend=_recommend_max_messages(_chat_sizes, summary_defaults.chat_max_messages),
     ),
     # --- Vision ---
     SettingSpec(
@@ -430,6 +568,64 @@ SETTINGS: List[SettingSpec] = [
              "На админа не действует. 0 — без лимита.",
         presets=(0, 50_000, 200_000, 1_000_000), min_value=0, max_value=100_000_000,
     ),
+    # --- Thread memory ---
+    SettingSpec(
+        key="threads_summary_enabled", label="Резюме", section="thread_memory", kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "threads_summary_enabled")),
+        setter=_set_attr("config", "threads_summary_enabled"),
+        help="Сжимать старые сообщения темы в резюме. Модель получает резюме и последние "
+             "сообщения вместо длинной истории. Выключено — только последние сообщения "
+             "(«История» в разделе «Треды»).",
+    ),
+    SettingSpec(
+        key="threads_summary_model", label="Модель", section="thread_memory", kind=KIND_STR,
+        getter=lambda t: _cfg(t, "threads_summary_model"),
+        setter=_set_attr("config", "threads_summary_model"),
+        help="Модель, которая пишет резюме. По умолчанию та же, что отвечает в тредах.",
+        presets=("",), empty_label="как в тредах",
+    ),
+    SettingSpec(
+        key="threads_summary_reasoning", label="reasoning", section="thread_memory",
+        kind=KIND_CHOICE,
+        getter=lambda t: _cfg(t, "threads_summary_reasoning"),
+        setter=_set_attr("config", "threads_summary_reasoning"),
+        help="Рассуждения модели при сжатии. none — дешевле и быстрее. " + _REASONING_HELP,
+        choices=_REASONING_CHOICES,
+    ),
+    SettingSpec(
+        key="threads_summary_max_tokens", label="Размер резюме", section="thread_memory",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_summary_max_tokens"),
+        setter=_set_attr("config", "threads_summary_max_tokens"),
+        help="Примерный объём резюме. Оно уходит модели с каждым ответом, "
+             "поэтому больше — дороже каждый ответ.",
+        unit="ток.", presets=(500, 1000, 1500, 3000), min_value=100, max_value=20_000,
+    ),
+    SettingSpec(
+        key="threads_summary_batch", label="Шаг сжатия", section="thread_memory", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_summary_batch"),
+        setter=_set_attr("config", "threads_summary_batch"),
+        help="Сжимать, когда сверх «Истории» накопится столько сообщений. Между сжатиями "
+             "начало запроса не меняется, и провайдер может брать его из кэша дешевле.",
+        unit="сообщ.", presets=(0, 10, 20, 40),
+        min_value=summary_defaults.THREADS_BATCH_LIMITS[0],
+        max_value=summary_defaults.THREADS_BATCH_LIMITS[1],
+        recommend=_recommend_threads_batch, auto=True,
+    ),
+    SettingSpec(
+        key="threads_summary_max_messages", label="Сообщений за раз", section="thread_memory",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "threads_summary_max_messages"),
+        setter=_set_attr("config", "threads_summary_max_messages"),
+        help="Сколько старых сообщений одно сжатие отправляет модели. Если накопилось больше "
+             "(резюме включили в длинной теме), самые старые пропускаются, их видно только "
+             "через цитаты.",
+        unit="сообщ.", presets=(0, 50, 100, 200, 500),
+        min_value=summary_defaults.THREADS_MAX_MESSAGES_LIMITS[0],
+        max_value=summary_defaults.THREADS_MAX_MESSAGES_LIMITS[1],
+        auto=True,
+        recommend=_recommend_max_messages(_threads_sizes, summary_defaults.threads_max_messages),
+    ),
     # --- Data ---
     SettingSpec(
         key="collection_enabled", label="Сбор сообщений", section="data", kind=KIND_BOOL,
@@ -548,6 +744,8 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
             return False
         raise LocalizedError("Нужно значение вкл или выкл.")
 
+    if spec.auto and not isinstance(value, bool) and str(value).strip().lower() in _AUTO_WORDS:
+        return AUTO_VALUE
     if kind in (KIND_INT, KIND_FLOAT):
         error = LocalizedError(
             "Нужно целое число." if kind == KIND_INT else "Нужно число, например 0.8."
@@ -603,6 +801,8 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
         return unique
 
     text = str(value or "").strip()
+    if spec.empty_label and text.lower() in _EMPTY_WORDS:
+        return ""
     if not text:
         raise LocalizedError("Значение не может быть пустым.")
     if kind in (KIND_STR, KIND_SECRET):
@@ -661,6 +861,10 @@ def display_value(spec: SettingSpec, value: Any, lang: str = LANG_RU) -> str:
         labels = dict(spec.choices)
         if value in labels:
             return tr(labels[value], lang)
+    if spec.empty_label and not value:
+        return tr(spec.empty_label, lang)
+    if spec.auto and value == AUTO_VALUE:
+        return tr("авто", lang)
     text = str(value)
     return f"{text} {tr(spec.unit, lang)}" if spec.unit else text
 
@@ -716,8 +920,8 @@ class SettingsService:
                 continue
             if raw is None:
                 continue
-            # Empty strings mean "reset" only for url and list settings
-            if raw == "" and spec.kind not in (KIND_URL, KIND_LIST):
+            # Empty strings are values only for url, list and empty_label settings
+            if raw == "" and spec.kind not in (KIND_URL, KIND_LIST) and not spec.empty_label:
                 continue
             try:
                 value = from_db(spec, raw)
@@ -800,8 +1004,33 @@ class SettingsService:
         return key in self._overridden
 
     def display(self, key: str, chat_id: Optional[int] = None, lang: str = LANG_RU) -> str:
-        spec = get_spec(key)
-        return display_value(spec, self.get(key, chat_id), lang)
+        return self._display(get_spec(key), self.get(key, chat_id), chat_id, lang)
+
+    def _display(self, spec: SettingSpec, value: Any, chat_id: Optional[int], lang: str) -> str:
+        """display_value; "auto" also shows the value it stands for now."""
+        if spec.auto and value == AUTO_VALUE:
+            recommended = self._recommended_value(spec, chat_id, lang)
+            if recommended is not None:
+                return tr("авто ({value})", lang, value=display_value(spec, recommended, lang))
+        return display_value(spec, value, lang)
+
+    def _recommended_value(self, spec: SettingSpec, chat_id: Optional[int], lang: str):
+        """Recommended value within the limits (None without a rule or on errors)."""
+        if spec.recommend is None:
+            return None
+        try:
+            result = spec.recommend(lambda other: self.get(other, chat_id), lang)
+        except Exception as e:
+            logger.warning(f"Failed to compute the recommendation for {spec.key}: {e}")
+            return None
+        if result is None:
+            return None
+        value = result[0]
+        if spec.min_value is not None:
+            value = max(value, int(spec.min_value) if spec.kind == KIND_INT else spec.min_value)
+        if spec.max_value is not None:
+            value = min(value, int(spec.max_value) if spec.kind == KIND_INT else spec.max_value)
+        return value
 
     def group_overrides(self, chat_id: Optional[int]) -> Dict[str, Any]:
         """Copy of the group's overrides {key: typed value}; empty when none."""
@@ -932,9 +1161,9 @@ class SettingsService:
             "unit": tr(spec.unit, lang),
             # Never hand out secrets, only their masked form in "display"
             "value": None if spec.kind == KIND_SECRET else value,
-            "display": display_value(spec, value, lang),
+            "display": self._display(spec, value, chat_id, lang),
             # For a group: the global value it falls back to
-            "default_display": display_value(spec, default, lang),
+            "default_display": self._display(spec, default, chat_id, lang),
             "overridden": self.is_overridden(key, chat_id),
             "sensitive": spec.sensitive,
             "per_group": spec.per_group,
@@ -942,6 +1171,31 @@ class SettingsService:
             "scope": scope_name(chat_id),
             "options": self.options(key, chat_id, lang),
             "text_input": spec.allows_text_input,
+            "recommended": self.recommendation(key, chat_id, lang),
+        }
+
+    def recommendation(self, key: str, chat_id: Optional[int] = None,
+                       lang: str = LANG_RU) -> Optional[Dict[str, Any]]:
+        """
+        Value recommended for the current values of related settings (in the
+        same scope), with an explanation; None when the setting has no rule.
+        """
+        spec = get_spec(key)
+        value = self._recommended_value(spec, chat_id, lang)
+        if value is None:
+            return None
+        try:
+            hint = spec.recommend(lambda other: self.get(other, chat_id), lang)[1]
+        except Exception:
+            hint = ""
+        current = self.get(key, chat_id)
+        return {
+            # Settings with "auto" recommend auto itself: it follows the related settings
+            "value": AUTO_VALUE if spec.auto else value,
+            "display": self._display(spec, AUTO_VALUE, chat_id, lang) if spec.auto
+            else display_value(spec, value, lang),
+            "hint": hint,
+            "current": current == AUTO_VALUE if spec.auto else current == value,
         }
 
     def options(self, key: str, chat_id: Optional[int] = None,
@@ -959,6 +1213,18 @@ class SettingsService:
                 (preset, display_value(spec, list(preset) if spec.kind == KIND_LIST else preset, lang))
                 for preset in spec.presets
             ]
+            recommended = self.recommendation(key, chat_id, lang)
+            if recommended is not None:
+                # The recommended value is one of the quick picks, marked with a star
+                value = recommended["value"]
+                pairs = [
+                    (v, f"⭐ {recommended['display']}" if v == value and spec.auto
+                     else f"⭐ {text}" if v == value else text)
+                    for v, text in pairs
+                ]
+                if value not in [v for v, _ in pairs]:
+                    pairs.append((value, f"⭐ {recommended['display']}"))
+                    pairs.sort(key=lambda pair: pair[0])
         for index, (value, text) in enumerate(pairs):
             normalized = list(value) if spec.kind == KIND_LIST else value
             result.append({

@@ -28,6 +28,8 @@ from database.repository import (
 )
 from database.thread_repository import ThreadRepository, ThreadUserRepository
 from database.broadcast_repository import BroadcastRepository, PrivateUserRepository
+from database.summary_repository import ChatSummaryRepository
+from services.chat_summary_service import ChatSummaryService
 from services.thread_service import ThreadService
 from services.broadcast_service import BroadcastService
 from services.message_service import MessageService
@@ -215,6 +217,10 @@ async def main() -> None:
         await settings_service.load_all()
         # Requests from a group use its own overrides on top of the global values
         analysis_service.group_overrides_provider = settings_service.group_overrides
+        # Chat memory: summary of the earlier chat for answers (off by default)
+        analysis_service.chat_summary_service = ChatSummaryService(
+            ChatSummaryRepository(db_connection), openai_client, config
+        )
         
         logger.info("Initializing bot and dispatcher...")
         bot = Bot(

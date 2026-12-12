@@ -238,6 +238,62 @@ THREAD_TITLE_SYSTEM_PROMPT = """Придумай короткое названи
 Ответь только названием."""
 
 
+# Summaries ("memory") of long dialogs and group chats. {words} is the target size.
+THREAD_SUMMARY_SYSTEM_PROMPT = """Ты ведёшь краткую память длинного диалога между собеседником и ботом.
+В диалоге реплики бота подписаны «Ты», реплики человека — «Собеседник».
+Тебе дают прежнее резюме (если оно есть) и следующий фрагмент диалога. Напиши обновлённое
+резюме, которое заменит и прежнее резюме, и этот фрагмент.
+
+СТРУКТУРА:
+ФАКТЫ — устойчивые сведения: кто собеседник, его предпочтения, исходные данные задачи,
+договорённости, принятые решения, важные цифры, имена и названия. Факты из прежнего резюме
+сохраняй, пока их не опровергли или они не устарели.
+ХОД РАЗГОВОРА — какие темы обсуждали, к чему пришли, что осталось открытым. Старое сжимай
+сильнее, недавнее описывай подробнее.
+
+ПРАВИЛА:
+1. Только то, что есть в резюме и фрагменте. Ничего не выдумывай и не оценивай.
+2. Пиши на языке диалога, сжато, без вступлений и выводов от себя.
+3. Объём — не больше примерно {words} слов.
+4. Ответь только текстом резюме."""
+
+CHAT_SUMMARY_SYSTEM_PROMPT = """Ты ведёшь краткую память группового чата.
+Строки лога: «[время] автор (в ответ на X): текст». Автор «ТЫ (бот)» — это ответы бота.
+Тебе дают прежнее резюме (если оно есть) и следующую часть переписки. Напиши обновлённое
+резюме, которое заменит и прежнее резюме, и эту часть.
+
+СТРУКТУРА:
+ФАКТЫ — устойчивые сведения об участниках и чате: кто есть кто, чем занимаются, планы,
+договорённости, даты событий, повторяющиеся шутки и прозвища. Участников называй так же,
+как в логе. Факты из прежнего резюме сохраняй, пока их не опровергли или они не устарели.
+ТЕМЫ — что обсуждали, кто какую позицию занимал, чем закончилось, с примерными датами.
+Старое сжимай сильнее, недавнее описывай подробнее.
+
+ПРАВИЛА:
+1. Только то, что есть в резюме и переписке. Ничего не выдумывай и не путай авторов.
+2. Пиши на языке переписки, сжато, без вступлений и оценок от себя.
+3. Объём — не больше примерно {words} слов.
+4. Ответь только текстом резюме."""
+
+
+def build_summary_user_prompt(previous: str | None, text: str, skipped: bool = False) -> str:
+    """User prompt for updating a summary with the next part of a dialog or chat."""
+    parts = [f"ПРЕЖНЕЕ РЕЗЮМЕ:\n{previous.strip()}" if previous else "ПРЕЖНЕЕ РЕЗЮМЕ: нет"]
+    if skipped:
+        parts.append("(Часть сообщений между прежним резюме и новой частью пропущена.)")
+    parts.append(f"НОВАЯ ЧАСТЬ:\n{text}")
+    parts.append("Напиши обновлённое резюме.")
+    return "\n\n".join(parts)
+
+
+def build_thread_summary_block(summary: str) -> str:
+    """Summary of the older part of a thread for the system prompt."""
+    return (
+        "\n\nКРАТКОЕ СОДЕРЖАНИЕ БОЛЕЕ РАННЕЙ ЧАСТИ ЭТОГО ДИАЛОГА (сами старые сообщения "
+        "в истории не показаны; опирайся на это как на свою память):\n" + summary.strip()
+    )
+
+
 # System prompts with the default persona (kept for scripts and tests)
 QUESTION_WITH_CONTEXT_SYSTEM_PROMPT = build_question_with_context_system_prompt()
 SIMPLE_QUESTION_SYSTEM_PROMPT = build_simple_question_system_prompt()
@@ -261,11 +317,17 @@ def build_question_user_prompt(
     asking_user: str | None = None,
     image_description: str | None = None,
     genders_block: str | None = None,
-    aliases_block: str | None = None
+    aliases_block: str | None = None,
+    chat_summary: str | None = None
 ) -> str:
     """Build user prompt for answering a question."""
     prompt_parts = []
     
+    if chat_summary:
+        prompt_parts.append(
+            "КРАТКОЕ СОДЕРЖАНИЕ БОЛЕЕ РАННЕЙ ПЕРЕПИСКИ ЧАТА (фон, используй только если "
+            f"вопрос к нему относится):\n{chat_summary.strip()}\n"
+        )
     # Chat context goes first so the question is the last (most weighty) part
     prompt_parts.append(
         "КОНТЕКСТ ЧАТА (сообщения вокруг цитаты, только как фон, "

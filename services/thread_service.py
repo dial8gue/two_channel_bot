@@ -13,10 +13,11 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
 from config.settings import Config
 from database.models import ThreadMessageModel, ThreadModel, ThreadUserModel
+from services.summary_defaults import resolve_threads
 
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ ACCESS_DENIED = "denied"       # not in the list (no request yet)
 
 # Longest quote put into the prompt
 QUOTE_LIMIT = 1500
+# Longest message text sent to the summary model
+SUMMARY_TURN_LIMIT = 4000
 # How often old threads are cleaned up
 CLEANUP_INTERVAL_SECONDS = 3600
 
@@ -77,6 +80,24 @@ def build_user_content(
     return "\n\n".join(parts)
 
 
+def format_turns(turns: List[ThreadMessageModel], limit: Optional[int] = None,
+                 marks: Optional[Dict[int, str]] = None) -> str:
+    """Dialog turns as plain text ("Собеседник: ..." / "Ты: ..."), each trimmed to ``limit``."""
+    lines = []
+    for item in turns:
+        author = "Ты" if item.role == "assistant" else "Собеседник"
+        text = item.content.strip()
+        if limit and len(text) > limit:
+            text = text[:limit].rstrip() + "…"
+        mark = (marks or {}).get(item.id, "")
+        lines.append(f"{author}{mark}: {text}")
+    return "\n\n".join(lines)
+
+
+# summarize(previous summary, dialog text, older messages skipped) -> (summary, tokens)
+Summarizer = Callable[[Optional[str], str, bool], Awaitable[Tuple[Optional[str], int]]]
+
+
 class ThreadService:
     """Access, limits and history of threads."""
 
@@ -89,6 +110,8 @@ class ThreadService:
         self._locks: Dict[tuple, asyncio.Lock] = {}
         self._last_incoming: Dict[tuple, int] = {}
         self._last_cleanup = 0.0
+        # Background compactions (kept referenced until they finish)
+        self._tasks: set = set()
 
     # ------------------------------------------------------------------ #
     # Settings                                                           #
@@ -243,9 +266,9 @@ class ThreadService:
     def end_request(self, user_id: int) -> None:
         self._busy_users.discard(user_id)
 
-    async def record_usage(self, user_id: int, tokens: int) -> None:
+    async def record_usage(self, user_id: int, tokens: int, requests: int = 1) -> None:
         try:
-            await self.users.add_usage(user_id, self.today(), 1, max(int(tokens or 0), 0))
+            await self.users.add_usage(user_id, self.today(), requests, max(int(tokens or 0), 0))
         except Exception as e:
             logger.error(f"Failed to record thread usage: {e}", exc_info=True)
 
@@ -284,9 +307,111 @@ class ThreadService:
     async def get_thread(self, chat_id: int, thread_id: int) -> Optional[ThreadModel]:
         return await self.threads.get(chat_id, thread_id)
 
+    @property
+    def summary_enabled(self) -> bool:
+        return bool(self._cfg("threads_summary_enabled"))
+
+    def _summary_sizes(self) -> Tuple[int, int]:
+        """(compression step, messages per compression); 0 in the settings = auto."""
+        return resolve_threads(
+            int(self._cfg("threads_history_messages")),
+            int(self._cfg("threads_summary_batch") or 0),
+            int(self._cfg("threads_summary_max_messages") or 0),
+        )
+
     async def history(self, chat_id: int, thread_id: int) -> List[ThreadMessageModel]:
+        """
+        Messages of the thread sent to the model.
+
+        Without the summary: the last ``threads_history_messages``. With it:
+        everything after the summary, at most history + batch messages. The
+        window grows until the next compaction instead of sliding by one
+        message, so the start of the request stays the same and the provider
+        can serve it from its prompt cache.
+        """
         limit = int(self._cfg("threads_history_messages"))
-        return await self.threads.last_messages(chat_id, thread_id, limit)
+        if not self.summary_enabled:
+            return await self.threads.last_messages(chat_id, thread_id, limit)
+        state = await self.threads.get_summary(chat_id, thread_id)
+        batch, _ = self._summary_sizes()
+        return await self.threads.last_messages(
+            chat_id, thread_id, limit + batch, after_id=state.until_id if state else 0
+        )
+
+    async def summary(self, chat_id: int, thread_id: int) -> Optional[str]:
+        """Summary of the older part of the thread (None when off or not made yet)."""
+        if not self.summary_enabled:
+            return None
+        state = await self.threads.get_summary(chat_id, thread_id)
+        return state.summary if state else None
+
+    async def compact(self, chat_id: int, thread_id: int, summarize: Summarizer) -> int:
+        """
+        Fold old messages into the summary when enough of them piled up above
+        the history window. Returns the tokens spent (0 when nothing was done).
+
+        ``summarize(previous_summary, dialog_text, skipped)`` returns
+        (new summary or None, tokens). ``skipped`` tells that older messages
+        between the previous summary and this part were left out
+        (``threads_summary_max_messages``). Folded messages stay in the DB
+        for quotes.
+        """
+        if not self.summary_enabled:
+            return 0
+        keep = int(self._cfg("threads_history_messages"))
+        batch, max_fold = self._summary_sizes()
+        state = await self.threads.get_summary(chat_id, thread_id)
+        until = state.until_id if state else 0
+        pending = await self.threads.count_after(chat_id, thread_id, until)
+        if pending < keep + batch:
+            return 0
+        rows = await self.threads.last_messages(chat_id, thread_id, keep + max_fold, after_id=until)
+        fold = rows[:len(rows) - keep]
+        # The window must start with a question: an answer goes into the summary too
+        rest = rows[len(fold):]
+        while rest and rest[0].role != "user":
+            fold.append(rest.pop(0))
+        if not fold:
+            return 0
+        skipped = pending > len(rows)
+        text, tokens = await summarize(
+            state.summary if state else None, format_turns(fold, limit=SUMMARY_TURN_LIMIT), skipped
+        )
+        if not text:
+            logger.warning("Thread summary was not updated",
+                           extra={"chat_id": chat_id, "thread_id": thread_id})
+            return tokens
+        await self.threads.save_summary(chat_id, thread_id, text, fold[-1].id)
+        logger.info(
+            "Thread summary updated",
+            extra={"chat_id": chat_id, "thread_id": thread_id, "folded": len(fold),
+                   "skipped": skipped, "tokens": tokens},
+        )
+        return tokens
+
+    def schedule_compaction(self, chat_id: int, thread_id: int, user_id: int,
+                            summarize: Summarizer) -> Optional[asyncio.Task]:
+        """
+        Run ``compact`` in the background after an answer, under the thread
+        lock (the next message of the thread waits for it). The tokens count
+        towards the user's daily limit but not as a request.
+        """
+        if not self.summary_enabled:
+            return None
+
+        async def run() -> None:
+            try:
+                async with self.lock(chat_id, thread_id):
+                    tokens = await self.compact(chat_id, thread_id, summarize)
+                if tokens:
+                    await self.record_usage(user_id, tokens, requests=0)
+            except Exception as e:
+                logger.error(f"Thread compaction failed: {e}", exc_info=True)
+
+        task = asyncio.create_task(run())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
     async def build_dialog(self, chat_id: int, thread_id: int, user_content: str,
                            quote_context: Optional[str] = None) -> List[Dict[str, str]]:
@@ -331,17 +456,10 @@ class ThreadService:
             around = [item for item in around if item.id < window_start]
         if not around:
             return None
-        lines = []
-        for item in around:
-            author = "Ты" if item.role == "assistant" else "Собеседник"
-            text = item.content.strip()
-            if len(text) > QUOTE_LIMIT:
-                text = text[:QUOTE_LIMIT].rstrip() + "…"
-            mark = " (← на это сообщение отвечает собеседник)" if item.id == entry.id else ""
-            lines.append(f"{author}{mark}: {text}")
+        marks = {entry.id: " (← на это сообщение отвечает собеседник)"}
         return (
             "[Более ранняя часть вашего диалога вокруг цитаты, только для понимания контекста]\n"
-            + "\n\n".join(lines)
+            + format_turns(around, limit=QUOTE_LIMIT, marks=marks)
             + "\n[Конец более ранней части]"
         )
 
@@ -374,7 +492,9 @@ class ThreadService:
 
     async def clear_thread(self, chat_id: int, thread_id: int) -> int:
         """Forget the history, keep the thread. Returns the number of removed messages."""
-        removed = await self.threads.clear_messages(chat_id, thread_id)
+        # Under the lock: a running compaction must not bring back a summary of the old history
+        async with self.lock(chat_id, thread_id):
+            removed = await self.threads.clear_messages(chat_id, thread_id)
         logger.info("Thread history cleared", extra={"chat_id": chat_id, "thread_id": thread_id})
         return removed
 

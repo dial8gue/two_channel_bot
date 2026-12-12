@@ -287,6 +287,22 @@ async def _maybe_title(bot: Bot, openai_client: OpenAIClient, thread_service: Th
         logger.warning(f"Failed to rename topic {thread_id} in {chat_id}: {e}")
 
 
+def thread_summarizer(openai_client: OpenAIClient, config: Config, overrides):
+    """Summarizer for ThreadService.compact with the thread memory settings."""
+    def cfg(attr: str):
+        return getattr(config, attr, getattr(Config, attr))
+
+    async def summarize(previous, dialog_text, skipped):
+        return await openai_client.summarize_thread(
+            previous, dialog_text, skipped,
+            model=cfg("threads_summary_model") or None,
+            reasoning_effort=cfg("threads_summary_reasoning"),
+            max_tokens=int(cfg("threads_summary_max_tokens")),
+            overrides=overrides or None,
+        )
+    return summarize
+
+
 async def handle_thread_message(
     message: Message,
     question: str,
@@ -347,6 +363,9 @@ async def handle_thread_message(
             )
             dialog = await thread_service.build_dialog(chat_id, thread_key, content, quote_context)
             extra = {"overrides": overrides} if overrides else {}
+            summary = await thread_service.summary(chat_id, thread_key)
+            if summary:
+                extra["summary"] = summary
             try:
                 answer, tokens = await openai_client.answer_in_thread(dialog, **extra)
             except OpenAIClientError as e:
@@ -377,6 +396,10 @@ async def handle_thread_message(
                 raise
             await thread_service.save_exchange(
                 chat_id, thread_key, content, [message.message_id], answer, answer_ids
+            )
+            # After the lock is released: the summary is updated in the background
+            thread_service.schedule_compaction(
+                chat_id, thread_key, user.id, thread_summarizer(openai_client, config, overrides)
             )
         logger.info(
             "Thread answer sent",

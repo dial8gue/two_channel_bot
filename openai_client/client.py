@@ -6,7 +6,7 @@ import logging
 import re
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional
 from openai import AsyncOpenAI, RateLimitError, APIConnectionError
 from openai import APIError as OpenAIAPIError
 from database.models import MessageModel
@@ -25,6 +25,10 @@ from .prompts import (
     build_aliases_block,
     build_genders_block,
     build_thread_system_prompt,
+    build_summary_user_prompt,
+    build_thread_summary_block,
+    CHAT_SUMMARY_SYSTEM_PROMPT,
+    THREAD_SUMMARY_SYSTEM_PROMPT,
     THREAD_TITLE_SYSTEM_PROMPT,
 )
 
@@ -1111,7 +1115,8 @@ class OpenAIClient:
         genders: Optional[Dict[str, str]] = None,
         aliases: Optional[Dict[str, List[str]]] = None,
         reply_authors: Optional[Dict[int, tuple]] = None,
-        overrides: Optional[Mapping[str, Any]] = None
+        overrides: Optional[Mapping[str, Any]] = None,
+        summary_loader: Optional[Callable[[], Awaitable[Any]]] = None
     ) -> str:
         """
         Answer user's question based on chat context.
@@ -1128,6 +1133,11 @@ class OpenAIClient:
             reply_authors: Optional {message_id: (user_id, username)} of reply
                 targets that are not in ``messages``
             overrides: Optional settings of the group (see ``effective``)
+            summary_loader: Optional coroutine function returning the chat
+                summary (SummaryModel or None); called only when the question
+                needs the chat context, so general questions do not pay for
+                summary updates. Without a quote the context is then every
+                message of ``messages`` after the summary (at least N)
 
         Returns:
             Answer to the question (max 5 sentences)
@@ -1154,14 +1164,30 @@ class OpenAIClient:
                     question, genders=asker_genders, overrides=overrides
                 )
             
+            context_count = s.inline_context_messages
+            chat_summary = None
+            if summary_loader is not None:
+                memory = None
+                try:
+                    memory = await summary_loader()
+                except Exception as e:
+                    logger.warning(f"Failed to load the chat summary: {e}")
+                if memory is not None:
+                    chat_summary = memory.summary
+                if reply_timestamp is None:
+                    # Chat memory: every message after the summary (N to N + batch)
+                    until = memory.until_id if memory is not None else 0
+                    after = sum(1 for m in messages if (m.id or 0) > until)
+                    context_count = max(after, context_count)
             messages_text = self._get_context_messages_text(
                 messages, reply_timestamp, reply_authors,
-                context_count=s.inline_context_messages
+                context_count=context_count
             )
             prompt = build_question_user_prompt(
                 question, messages_text, reply_context, asking_user, image_description,
                 genders_block=build_genders_block(genders),
-                aliases_block=build_aliases_block(aliases)
+                aliases_block=build_aliases_block(aliases),
+                chat_summary=chat_summary
             )
             
             logger.info(
@@ -1389,6 +1415,7 @@ class OpenAIClient:
         self,
         history: List[Dict[str, str]],
         overrides: Optional[Mapping[str, Any]] = None,
+        summary: Optional[str] = None,
     ) -> tuple:
         """
         Answer the last turn of a thread dialog.
@@ -1397,6 +1424,7 @@ class OpenAIClient:
             history: Dialog turns {"role": "user" | "assistant", "content": str},
                 oldest first; the last one is the new user message.
             overrides: Settings of the threads profile (see ``effective``)
+            summary: Summary of the older part of the dialog (not in ``history``)
 
         Returns:
             (answer, total_tokens). ``answer`` is None when the model gave no usable text.
@@ -1410,6 +1438,8 @@ class OpenAIClient:
             if s.web_search_enabled:
                 system_content += WEB_SEARCH_RULE_SUFFIX.replace("\n4. ", "\n5. ", 1)
                 system_content += self._current_date_hint()
+            if summary:
+                system_content += build_thread_summary_block(summary)
             request_kwargs = {
                 "model": s.model,
                 "messages": [{"role": "system", "content": system_content}, *history],
@@ -1452,6 +1482,93 @@ class OpenAIClient:
         except Exception as e:
             logger.error("Unexpected error while answering in thread", exc_info=True)
             raise OpenAIClientError(f"Ошибка: {str(e)}") from e
+
+    # ------------------------------------------------------------------ #
+    # Summaries ("memory" of threads and group chats)                    #
+    # ------------------------------------------------------------------ #
+
+    async def summarize_thread(
+        self,
+        previous: Optional[str],
+        dialog_text: str,
+        skipped: bool = False,
+        **options,
+    ) -> tuple:
+        """Fold the next part of a thread dialog into its summary (see ``_summarize``)."""
+        return await self._summarize(
+            "summarize_thread", THREAD_SUMMARY_SYSTEM_PROMPT, previous, dialog_text, skipped, **options
+        )
+
+    async def summarize_chat(
+        self,
+        previous: Optional[str],
+        messages: List[MessageModel],
+        skipped: bool = False,
+        **options,
+    ) -> tuple:
+        """Fold the next part of a group chat into its summary (see ``_summarize``)."""
+        return await self._summarize(
+            "summarize_chat", CHAT_SUMMARY_SYSTEM_PROMPT, previous,
+            self._format_messages_for_prompt(messages), skipped, **options
+        )
+
+    async def _summarize(
+        self,
+        method: str,
+        system_template: str,
+        previous: Optional[str],
+        text: str,
+        skipped: bool,
+        model: Optional[str] = None,
+        reasoning_effort: Optional[str] = "none",
+        max_tokens: int = 1500,
+        overrides: Optional[Mapping[str, Any]] = None,
+    ) -> tuple:
+        """
+        Ask the model for an updated summary.
+
+        Args:
+            model: Summary model; empty = the main model (with ``overrides``)
+            reasoning_effort: "default" / None = not sent, otherwise the effort
+            max_tokens: Target size of the summary; the request allows twice
+                as much so the summary is not cut off
+            overrides: Settings of the group or the threads profile
+
+        Returns:
+            (summary or None, total tokens). Never raises: a failed summary
+            must not break the answer, the old summary is kept.
+        """
+        try:
+            s = self.effective(overrides)
+            effort = None if reasoning_effort in (None, "", "default") else reasoning_effort
+            words = max(50, int(max_tokens) // 3)
+            request_kwargs = {
+                "model": model or s.model,
+                "messages": [
+                    {"role": "system", "content": system_template.format(words=words)},
+                    {"role": "user", "content": build_summary_user_prompt(previous, text, skipped)},
+                ],
+                "max_tokens": int(max_tokens) * 2,
+                "temperature": 0.3,
+            }
+            body: dict = {}
+            if effort:
+                body["reasoning"] = {"effort": effort}
+            if not model:
+                # Provider routing belongs to the main model only
+                body.update(self._provider_body())
+            if body:
+                request_kwargs["extra_body"] = body
+            response, content = await self._create_main_completion(method, request_kwargs, effort)
+            usage = getattr(response, "usage", None)
+            tokens = getattr(usage, "total_tokens", 0) or 0
+            if not isinstance(tokens, int):
+                tokens = 0
+            content = (content or "").strip() or None
+            return content, tokens
+        except Exception as e:
+            logger.error(f"{method} failed: {e}", exc_info=True)
+            return None, 0
 
     async def generate_thread_title(self, question: str, answer: str) -> Optional[str]:
         """

@@ -65,6 +65,8 @@ class AnalysisService:
         # Per-group settings: callable chat_id -> {setting key: value}.
         # Set in bot/main.py to SettingsService.group_overrides.
         self.group_overrides_provider: Optional[Callable[[int], Dict[str, Any]]] = None
+        # Chat memory for answers (services/chat_summary_service.py), set in bot/main.py
+        self.chat_summary_service = None
 
     def group_overrides(self, chat_id: Optional[int]) -> Dict[str, Any]:
         """
@@ -488,10 +490,18 @@ class AnalysisService:
                 overrides.get("inline_context_messages")
                 or self.openai_client.get_inline_context_messages()
             )
+            summaries = self.chat_summary_service
+            memory_on = summaries is not None and summaries.enabled(overrides)
+            # With the chat memory the window grows from N to N + batch messages
+            # (everything after the summary); the client cuts it after the update
+            fetch_count = (
+                summaries.max_window(context_count, overrides)
+                if memory_on and reply_timestamp is None else context_count
+            )
             messages = await self.message_repository.get_context_messages(
                 chat_id=chat_id,
                 around=reply_timestamp,
-                count=context_count
+                count=fetch_count
             )
             
             # Generate answer via OpenAI
@@ -507,6 +517,11 @@ class AnalysisService:
                     ("overrides", overrides),
                 ) if v
             }
+            if memory_on:
+                # Called by the client only when the question needs the chat context
+                async def load_summary():
+                    return await summaries.get_summary(chat_id, context_count, overrides)
+                answer_kwargs["summary_loader"] = load_summary
             answer = await self.openai_client.answer_question(
                 question=question,
                 messages=messages,

@@ -443,6 +443,11 @@ class MessageRepository:
         conn = await self.db_connection.get_connection()
         
         try:
+            # Chat summaries not refreshed within the storage period go too
+            await conn.execute(
+                "DELETE FROM chat_summaries WHERE updated_at < ?",
+                (timestamp,)
+            )
             cursor = await conn.execute(
                 "DELETE FROM messages WHERE timestamp < ?",
                 (timestamp,)
@@ -470,6 +475,7 @@ class MessageRepository:
         
         try:
             await conn.execute("DELETE FROM messages")
+            await conn.execute("DELETE FROM chat_summaries")
             await conn.commit()
             logger.info("All messages cleared from database")
             
@@ -604,6 +610,10 @@ class MessageRepository:
         conn = await self.db_connection.get_connection()
 
         try:
+            await conn.execute(
+                "DELETE FROM chat_summaries WHERE chat_id = ?",
+                (chat_id,)
+            )
             cursor = await conn.execute(
                 "DELETE FROM messages WHERE chat_id = ?",
                 (chat_id,)
@@ -645,6 +655,15 @@ class MessageRepository:
             # Leftovers are duplicates of messages already in the new chat
             await conn.execute(
                 "DELETE FROM messages WHERE chat_id = ?",
+                (old_chat_id,)
+            )
+            # The summary follows its messages; one already made for the new id wins
+            await conn.execute(
+                "UPDATE OR IGNORE chat_summaries SET chat_id = ? WHERE chat_id = ?",
+                (new_chat_id, old_chat_id)
+            )
+            await conn.execute(
+                "DELETE FROM chat_summaries WHERE chat_id = ?",
                 (old_chat_id,)
             )
             await conn.commit()

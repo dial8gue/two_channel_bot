@@ -312,6 +312,10 @@ async def setting_getter(dialog_manager: DialogManager, settings_service, **_):
         text += "\n" + tr("Глобально: <code>{value}</code>", lang, value=esc(info["default_display"]))
     else:
         text += tr(" (как в глобальных)", lang)
+    recommended = info.get("recommended")
+    if recommended:
+        text += "\n\n" + tr("⭐ Рекомендуется: <code>{value}</code>. {hint}", lang,
+                            value=esc(recommended["display"]), hint=esc(recommended["hint"]))
     text += _pop_flash(dialog_manager)
 
     copy_value = ""

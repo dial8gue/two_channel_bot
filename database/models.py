@@ -140,6 +140,15 @@ class ThreadMessageModel:
 
 
 @dataclass
+class SummaryModel:
+    """Summary of the older part of a thread or a group chat."""
+    summary: str
+    # Last message id folded into the summary (thread_messages.id or messages.id)
+    until_id: int
+    updated_at: Optional[datetime] = None
+
+
+@dataclass
 class ThreadUserModel:
     """Access status of a user in threads."""
     user_id: int

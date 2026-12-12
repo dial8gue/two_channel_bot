@@ -173,6 +173,27 @@ class DatabaseConnection:
                 CREATE INDEX IF NOT EXISTS idx_thread_messages_thread
                 ON thread_messages(chat_id, thread_id, id)
             """)
+            # Summary of the older part of a thread; messages with id <= until_id
+            # are folded into it (they stay in thread_messages for quotes)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS thread_summaries (
+                    chat_id INTEGER NOT NULL,
+                    thread_id INTEGER NOT NULL,
+                    summary TEXT NOT NULL,
+                    until_id INTEGER NOT NULL,
+                    updated_at DATETIME NOT NULL,
+                    PRIMARY KEY (chat_id, thread_id)
+                )
+            """)
+            # Summary of the earlier messages of a group chat (messages.id <= until_id)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS chat_summaries (
+                    chat_id INTEGER PRIMARY KEY,
+                    summary TEXT NOT NULL,
+                    until_id INTEGER NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+            """)
             # Who may talk to the bot in threads (status: allowed | blocked | pending)
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS thread_users (
