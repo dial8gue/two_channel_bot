@@ -136,14 +136,6 @@ def create_admin_router(config: Config) -> Router:
                     )
                 ])
             
-            total_messages = sum(chat["message_count"] for chat in available_chats)
-            keyboard_buttons.append([
-                InlineKeyboardButton(
-                    text=tr("📊 Все чаты ({count} сообщ.)", lang, count=total_messages),
-                    callback_data=f"analyze:all:{period}"
-                )
-            ])
-            
             await message.answer(
                 tr("Выбери чат для анализа:", lang),
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard_buttons)
@@ -167,7 +159,7 @@ def create_admin_router(config: Config) -> Router:
         """
         Handle callback from chat selection for analysis.
         
-        Callback data format: analyze:<chat_id|all>:<hours>
+        Callback data format: analyze:<chat_id>:<hours>
         """
         if callback.from_user is None or callback.from_user.id != config.admin_id:
             await callback.answer()
@@ -176,8 +168,12 @@ def create_admin_router(config: Config) -> Router:
         try:
             _, chat_id_str, hours_str = callback.data.split(":")
             hours = int(hours_str)
-            chat_id_to_analyze = None if chat_id_str == "all" else int(chat_id_str)
-            
+            chat_id_to_analyze = int(chat_id_str)
+        except ValueError:
+            # Malformed data or an old "all chats" button
+            await callback.answer()
+            return
+        try:
             await callback.answer()
             # Delete the selection message - typing indicator is enough
             await callback.message.delete()

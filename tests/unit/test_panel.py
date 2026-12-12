@@ -240,7 +240,11 @@ class TestPanelScreens:
         started = MagicMock()
         monkeypatch.setattr(windows, "start_analysis_in_background", started)
         message = await open_panel(env)
+        analysis = next(b for b in all_buttons(message) if b.text == "📊 Анализ")
+        assert analysis.style is None
         chats = await click_on(env, message, "📊 Анализ")
+        # Only real chats: analysis of all chats at once was removed
+        assert [b.text for b in all_buttons(chats)] == ["Тестовая группа · 5", "⬅️ В меню"]
         periods = await click_on(env, chats, "Тестовая группа · 5")
         main = await click_on(env, periods, "6 ч")
 

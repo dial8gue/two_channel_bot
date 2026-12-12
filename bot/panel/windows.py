@@ -465,8 +465,6 @@ async def analyze_chat_getter(dialog_manager: DialogManager, message_service, **
         title = titles.get(chat["chat_id"]) or f"Chat {chat['chat_id']}"
         items.append({"id": str(chat["chat_id"]), "text": short(f"{title} · {chat['message_count']}")})
     if chats:
-        total = sum(chat["message_count"] for chat in chats)
-        items.append({"id": "all", "text": tr("📊 Все чаты · {total}", lang, total=total)})
         text = tr("📊 <b>Анализ</b>\n\nВыбери чат. Число на кнопке — сообщений в базе.", lang)
     else:
         text = tr("📊 <b>Анализ</b>\n\nВ базе пока нет сообщений.", lang)
@@ -479,16 +477,12 @@ async def on_analyze_chat(callback: CallbackQuery, widget, manager: DialogManage
     await manager.switch_to(Panel.analyze_period)
 
 
-async def analyze_period_getter(dialog_manager: DialogManager, config, settings_service, **_):
+async def analyze_period_getter(dialog_manager: DialogManager, settings_service, **_):
     lang = panel_lang(dialog_manager)
-    chat_ref = dialog_manager.dialog_data.get("analyze_chat", "all")
-    if chat_ref == "all":
-        title = tr("все чаты", lang)
-        default = config.analysis_period_hours
-    else:
-        titles = await _group_titles(dialog_manager)
-        title = titles.get(int(chat_ref)) or f"Chat {chat_ref}"
-        default = settings_service.get("analysis_period_hours", int(chat_ref))
+    chat_id = int(dialog_manager.dialog_data["analyze_chat"])
+    titles = await _group_titles(dialog_manager)
+    title = titles.get(chat_id) or f"Chat {chat_id}"
+    default = settings_service.get("analysis_period_hours", chat_id)
     periods = [
         {"id": str(hours), "text": tr("{hours} ч", lang, hours=hours),
          "style": "primary" if hours == default else None}
@@ -503,14 +497,13 @@ async def analyze_period_getter(dialog_manager: DialogManager, config, settings_
 
 
 async def on_analyze_period(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
-    chat_ref = manager.dialog_data.get("analyze_chat", "all")
     start_analysis_in_background(
         bot=_data(manager, "bot"),
         target_chat_id=callback.from_user.id,
         analysis_service=_data(manager, "analysis_service"),
         config=_data(manager, "config"),
         hours=int(item_id),
-        chat_id_to_analyze=None if chat_ref == "all" else int(chat_ref),
+        chat_id_to_analyze=int(manager.dialog_data["analyze_chat"]),
         admin_id=callback.from_user.id,
         bypass_cache=True,
     )
@@ -931,7 +924,7 @@ def create_panel_dialog() -> Dialog:
                 width=2,
             ),
             Row(
-                SwitchTo(Tr("📊 Анализ"), id="to_an", state=Panel.analyze_chat, style=PRIMARY),
+                SwitchTo(Tr("📊 Анализ"), id="to_an", state=Panel.analyze_chat),
                 SwitchTo(Tr("📈 Статистика"), id="to_stats", state=Panel.stats),
             ),
             Row(

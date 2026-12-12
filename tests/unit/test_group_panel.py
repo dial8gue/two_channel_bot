@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import Chat, InaccessibleMessage
 
 from bot.middlewares.group_check_middleware import GroupCheckMiddleware
 from bot.routers import group_panel_router as gp
@@ -52,6 +53,7 @@ def _command(ephemeral_id=None):
 
 def _callback(data, user_id=ADMIN_ID, ephemeral_id=55):
     callback = MagicMock()
+    callback.id = "cb-1"
     callback.data = data
     callback.from_user.id = user_id
     callback.answer = AsyncMock()
@@ -140,6 +142,63 @@ class TestGroupPanelButtons:
         assert kwargs["hours"] == 12
         text = deps.bot.edit_ephemeral_message_text.await_args.kwargs["text"]
         assert "Анализ за 12 ч запущен" in text
+
+    async def test_analysis_button_is_not_highlighted(self, deps):
+        await self._press(deps, f"gp:{GROUP_ID}:h")
+        markup = deps.bot.edit_ephemeral_message_text.await_args.kwargs["reply_markup"]
+        analysis = next(b for row in markup.inline_keyboard for b in row if b.text == "📊 Анализ")
+        assert analysis.style is None
+
+    async def test_failed_edit_sends_new_panel(self, deps):
+        """An expired ephemeral panel is replaced by a fresh one instead of doing nothing."""
+        deps.bot.edit_ephemeral_message_text.side_effect = TelegramBadRequest(
+            method=MagicMock(), message="Bad Request: message to edit not found",
+        )
+        deps.bot.send_message.return_value = SimpleNamespace(ephemeral_message_id=77)
+        await self._press(deps, f"gp:{GROUP_ID}:an")
+
+        kwargs = deps.bot.send_message.await_args.kwargs
+        assert kwargs["chat_id"] == GROUP_ID
+        assert kwargs["ephemeral_message_parameters"].callback_query_id == "cb-1"
+        assert kwargs["ephemeral_message_parameters"].receiver_user_id is None
+        assert "За сколько часов" in kwargs["text"]
+        deps.bot.delete_ephemeral_message.assert_awaited_once_with(
+            chat_id=GROUP_ID, receiver_user_id=ADMIN_ID, ephemeral_message_id=55,
+        )
+
+    async def test_reused_ephemeral_id_is_not_deleted(self, deps):
+        deps.bot.edit_ephemeral_message_text.side_effect = TelegramBadRequest(
+            method=MagicMock(), message="Bad Request: message to edit not found",
+        )
+        deps.bot.send_message.return_value = SimpleNamespace(ephemeral_message_id=55)
+        await self._press(deps, f"gp:{GROUP_ID}:an")
+        deps.bot.send_message.assert_awaited_once()
+        deps.bot.delete_ephemeral_message.assert_not_awaited()
+
+    async def test_inaccessible_message_gets_new_panel(self, deps):
+        callback = _callback(f"gp:{GROUP_ID}:tg")
+        callback.bot = deps.bot
+        callback.message = InaccessibleMessage(
+            chat=Chat(id=GROUP_ID, type="supergroup"), message_id=0,
+        )
+        handler = _handler("callback_query", "on_group_panel")
+        await handler(callback, deps.bot, deps.admin_service, deps.message_service,
+                      AsyncMock(), deps.config)
+
+        deps.admin_service.toggle_group.assert_awaited_once_with(GROUP_ID, enabled=False)
+        deps.bot.edit_ephemeral_message_text.assert_not_awaited()
+        kwargs = deps.bot.send_message.await_args.kwargs
+        assert kwargs["chat_id"] == GROUP_ID
+        assert kwargs["ephemeral_message_parameters"].callback_query_id == "cb-1"
+        deps.bot.delete_ephemeral_message.assert_not_awaited()
+
+    async def test_not_modified_is_ignored(self, deps):
+        deps.bot.edit_ephemeral_message_text.side_effect = TelegramBadRequest(
+            method=MagicMock(), message="Bad Request: message is not modified",
+        )
+        callback = await self._press(deps, f"gp:{GROUP_ID}:an")
+        deps.bot.send_message.assert_not_awaited()
+        assert callback.answer.await_args.kwargs.get("show_alert") is not True
 
     async def test_close_deletes_ephemeral_message(self, deps):
         await self._press(deps, f"gp:{GROUP_ID}:x")

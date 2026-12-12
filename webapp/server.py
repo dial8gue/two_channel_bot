@@ -340,14 +340,10 @@ async def run_analysis(request: web.Request) -> web.Response:
         return _fail(request, "Нужно число часов")
     if not 1 <= hours <= ANALYSIS_MAX_HOURS:
         return _fail(request, "Период: от 1 до {max} часов", max=ANALYSIS_MAX_HOURS)
-    chat = body.get("chat", "all")
-    if chat == "all":
-        chat_id = None
-    else:
-        try:
-            chat_id = int(chat)
-        except (TypeError, ValueError):
-            return _fail(request, "Некорректный чат")
+    try:
+        chat_id = int(body.get("chat"))
+    except (TypeError, ValueError):
+        return _fail(request, "Некорректный чат")
     admin_id = request["user_id"]
     start_analysis_in_background(
         bot=deps["bot"],

@@ -220,8 +220,11 @@ class TestApi:
         kwargs = app_env.started.call_args.kwargs
         assert kwargs["chat_id_to_analyze"] == GROUP_ID
         assert kwargs["target_chat_id"] == ADMIN_ID
-        response = await app_env.client.post("/api/analyze", json={"chat": "all", "hours": 48}, headers=auth())
-        assert response.status == 400
+        # Analysis of all chats at once was removed: a chat is required
+        for body in ({"chat": "all", "hours": 6}, {"hours": 6}):
+            response = await app_env.client.post("/api/analyze", json=body, headers=auth())
+            assert response.status == 400
+        assert app_env.started.call_count == 1
 
     async def test_people_directory(self, app_env):
         data = await (await app_env.client.get("/api/people", headers=auth())).json()

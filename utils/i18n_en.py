@@ -124,12 +124,10 @@ EN = {
     # ------------------------------------------------------------------ #
     # Panel: analysis                                                    #
     # ------------------------------------------------------------------ #
-    "📊 Все чаты · {total}": "📊 All chats · {total}",
     "📊 <b>Анализ</b>\n\nВыбери чат. Число на кнопке — сообщений в базе.":
         "📊 <b>Analysis</b>\n\nPick a chat. The number on a button is the message count in the database.",
     "📊 <b>Анализ</b>\n\nВ базе пока нет сообщений.":
         "📊 <b>Analysis</b>\n\nThere are no messages in the database yet.",
-    "все чаты": "all chats",
     "📊 <b>Анализ: {title}</b>\n\n"
     "За сколько часов? Результат придёт отдельным сообщением.":
         "📊 <b>Analysis: {title}</b>\n\n"
@@ -285,7 +283,6 @@ EN = {
     "❌ Неверный формат. Используй: /analyze [часы]": "❌ Invalid format. Use: /analyze [hours]",
     "❌ Нет доступных чатов с сообщениями.": "❌ No chats with messages available.",
     "{title} ({count} сообщ.)": "{title} ({count} msgs)",
-    "📊 Все чаты ({count} сообщ.)": "📊 All chats ({count} msgs)",
     "Выбери чат для анализа:": "Pick a chat to analyze:",
     "❌ Произошла ошибка при выполнении команды.": "❌ An error occurred while running the command.",
     "❌ Ошибка при анализе сообщений. Проверь логи для деталей.":
@@ -489,7 +486,7 @@ EN = {
     "♻️ Сбросить все настройки группы": "♻️ Reset all group settings",
     "Своих значений: {count}.": "Own values: {count}.",
     "Своих значений пока нет.": "No own values yet.",
-    "Все чаты": "All chats",
+    "В базе пока нет сообщений.": "There are no messages in the database yet.",
     "📊 Запустить анализ": "📊 Run analysis",
     "Анализ запущен, результат придёт в чат с ботом": "Analysis started, the result will come to the chat with the bot",
     "Чат": "Chat",

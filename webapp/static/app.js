@@ -726,9 +726,12 @@ async function groupSettingsScreen(chatId) {
 
 async function analyzeScreen() {
   const groups = await api("groups");
-  const chats = [{ id: "all", title: t("Все чаты"), messages: groups.reduce((sum, g) => sum + g.messages, 0) }]
-    .concat(groups.filter((g) => g.messages > 0).map((g) => ({ id: g.chat_id, title: g.title, messages: g.messages })));
-  let chat = chats.length > 1 ? chats[1].id : "all";
+  const chats = groups.filter((g) => g.messages > 0)
+    .map((g) => ({ id: g.chat_id, title: g.title, messages: g.messages }));
+  if (!chats.length) {
+    return [head(plain(t("📊 Анализ")), t("В базе пока нет сообщений."))];
+  }
+  let chat = chats[0].id;
   let hours = PERIODS.includes(state.summary.analysis_period_hours) ? state.summary.analysis_period_hours : 24;
 
   return {

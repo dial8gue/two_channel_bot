@@ -16,11 +16,11 @@ from typing import List, Optional, Tuple
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType, ParseMode
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import (
-    CallbackQuery, DisabledButton, EphemeralMessageParameters, InlineKeyboardButton,
-    InlineKeyboardMarkup, Message, ReplyParameters,
+    CallbackQuery, DisabledButton, EphemeralMessageParameters, InaccessibleMessage,
+    InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters,
 )
 
 from bot.analysis_sender import start_analysis_in_background
@@ -46,6 +46,8 @@ TARGET_ME = "m"
 SETTINGS_ACTIONS = frozenset({"st", "ss", "sk", "so", "sb", "sr", "sa", "sy"})
 # Persona preview in the panel (the message limit is 4096 characters)
 TEXT_PREVIEW_LIMIT = 1500
+# Edit error when the panel already shows the same content
+NOT_MODIFIED = "message is not modified"
 
 
 def _cb(chat_id: int, action: str, *args) -> str:
@@ -101,7 +103,7 @@ async def build_home(
     if note:
         text += f"\n\n{note}"
     rows: List[List[InlineKeyboardButton]] = [
-        [_button(tr("📊 Анализ", lang), _cb(chat_id, "an"), style="primary")],
+        [_button(tr("📊 Анализ", lang), _cb(chat_id, "an"))],
         [_button(
             tr("⏸ Выключить бота здесь", lang) if enabled else tr("▶️ Включить бота здесь", lang),
             _cb(chat_id, "tg"),
@@ -373,27 +375,79 @@ async def _settings_action(
         await callback.answer(f"❌ {error_text(e, lang)}", show_alert=True)
 
 
+def _accessible(message) -> bool:
+    return message is not None and not isinstance(message, InaccessibleMessage)
+
+
+def _panel_chat_id(callback: CallbackQuery) -> Optional[int]:
+    """Chat of the panel: from the message, or the group id from callback data."""
+    if callback.message is not None:
+        return callback.message.chat.id
+    try:
+        return int(callback.data.split(":")[1])
+    except (AttributeError, IndexError, ValueError):
+        return None
+
+
 async def _edit(callback: CallbackQuery, text: str, markup: Optional[InlineKeyboardMarkup]) -> None:
-    """Edit the panel message: ephemeral messages have their own edit method."""
+    """Edit the panel message: ephemeral messages have their own edit method.
+
+    An ephemeral message can expire on the server while the client still
+    shows it, and then the button press comes with an inaccessible message or
+    the edit fails. Pressing a button used to do nothing in that case. Now a
+    fresh panel is sent as an ephemeral reply to the callback query, which
+    Telegram delivers to the exact client that pressed the button.
+    """
     message = callback.message
-    if message is None:
-        return
-    if getattr(message, "ephemeral_message_id", None):
-        await callback.bot.edit_ephemeral_message_text(
-            chat_id=message.chat.id,
-            receiver_user_id=callback.from_user.id,
-            ephemeral_message_id=message.ephemeral_message_id,
-            text=text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=markup,
-        )
+    if _accessible(message):
+        try:
+            if getattr(message, "ephemeral_message_id", None):
+                await callback.bot.edit_ephemeral_message_text(
+                    chat_id=message.chat.id,
+                    receiver_user_id=callback.from_user.id,
+                    ephemeral_message_id=message.ephemeral_message_id,
+                    text=text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=markup,
+                )
+            else:
+                await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+            return
+        except TelegramBadRequest as e:
+            if NOT_MODIFIED in str(e).lower():
+                return
+            logger.warning(f"Could not edit group panel in {message.chat.id}, sending a new one: {e}")
     else:
-        await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+        logger.warning(f"Group panel button without an accessible message in {_panel_chat_id(callback)}, "
+                       f"sending a new panel")
+    await _resend(callback, text, markup)
+
+
+async def _resend(callback: CallbackQuery, text: str, markup: Optional[InlineKeyboardMarkup]) -> None:
+    """Send the panel anew when the old message can't be edited."""
+    message = callback.message
+    if message is not None and message.chat.type == ChatType.PRIVATE:
+        await callback.bot.send_message(
+            chat_id=message.chat.id, text=text, parse_mode=ParseMode.HTML, reply_markup=markup,
+        )
+        return
+    sent = await callback.bot.send_message(
+        chat_id=_panel_chat_id(callback),
+        text=text,
+        parse_mode=ParseMode.HTML,
+        reply_markup=markup,
+        ephemeral_message_parameters=EphemeralMessageParameters(callback_query_id=callback.id),
+    )
+    # Remove the stale panel if it still exists. Ephemeral ids are reused after
+    # a message expires, so never delete the id the new panel just got.
+    old_id = getattr(message, "ephemeral_message_id", None) if _accessible(message) else None
+    if old_id and old_id != getattr(sent, "ephemeral_message_id", None):
+        await _delete(callback)
 
 
 async def _delete(callback: CallbackQuery) -> None:
     message = callback.message
-    if message is None:
+    if not _accessible(message):
         return
     try:
         if getattr(message, "ephemeral_message_id", None):
