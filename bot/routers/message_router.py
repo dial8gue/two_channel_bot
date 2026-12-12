@@ -20,6 +20,49 @@ logger = logging.getLogger(__name__)
 router = Router(name="message_router")
 
 
+async def notify_admin_about_membership(event: ChatMemberUpdated, data: dict, added: bool) -> None:
+    """
+    Tell the admin in private chat that someone else added or removed the bot.
+    
+    Nothing is sent when the change was made by the admin or by the bot itself
+    (leaving from the panel / Mini App). Sending errors are only logged.
+    """
+    config = data.get("config")
+    user = event.from_user
+    if config is None or user is None:
+        return
+    if user.id == config.admin_id or user.id == event.bot.id:
+        return
+    
+    from html import escape
+    from aiogram.enums import ParseMode
+    from utils.i18n import resolve_lang, tr, ui_language_setting
+    
+    lang = resolve_lang(ui_language_setting(data.get("settings_service")))
+    chat = event.chat
+    name = " ".join(part for part in (user.first_name, user.last_name) if part) or str(user.id)
+    user_text = f'<a href="tg://user?id={user.id}">{escape(name)}</a>'
+    if user.username:
+        user_text += f" (@{escape(user.username)})"
+    params = {
+        "user": user_text,
+        "title": escape(chat.title or str(chat.id)),
+        "chat_id": chat.id,
+    }
+    if added:
+        text = tr("➕ {user} добавил(а) бота в группу «{title}» (ID: <code>{chat_id}</code>).", lang, **params)
+    else:
+        text = tr(
+            "➖ {user} удалил(а) бота из группы «{title}» (ID: <code>{chat_id}</code>). "
+            "Группа и её сообщения удалены из базы.",
+            lang, **params,
+        )
+    try:
+        await event.bot.send_message(config.admin_id, text, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        logger.warning(f"Failed to notify admin about bot membership change in {chat.id}: {e}")
+
+
 @router.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION))
 async def on_bot_added_to_group(event: ChatMemberUpdated, admin_service: AdminService, **kwargs):
     """
@@ -63,10 +106,13 @@ async def on_bot_added_to_group(event: ChatMemberUpdated, admin_service: AdminSe
         
     except Exception as e:
         logger.error(f"Error handling bot added to group: {e}", exc_info=True)
+    
+    if event.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP]:
+        await notify_admin_about_membership(event, kwargs, added=True)
 
 
 @router.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=LEAVE_TRANSITION))
-async def on_bot_removed_from_group(event: ChatMemberUpdated, admin_service: AdminService):
+async def on_bot_removed_from_group(event: ChatMemberUpdated, admin_service: AdminService, **kwargs):
     """
     Handle bot being removed from a group.
     
@@ -92,6 +138,9 @@ async def on_bot_removed_from_group(event: ChatMemberUpdated, admin_service: Adm
         
     except Exception as e:
         logger.error(f"Error handling bot removed from group: {e}", exc_info=True)
+    
+    if event.chat.type in [ChatType.GROUP, ChatType.SUPERGROUP]:
+        await notify_admin_about_membership(event, kwargs, added=False)
 
 
 @router.message(

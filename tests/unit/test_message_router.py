@@ -178,3 +178,94 @@ async def test_plain_text_message_is_saved_and_skips_to_downstream():
     message_service.save_message.assert_awaited_once()
     saved_kwargs = message_service.save_message.call_args.kwargs
     assert saved_kwargs["text"] == "hello there"
+
+
+# --------------------------------------------------------------------------- #
+# Admin notification when someone else adds / removes the bot                 #
+# --------------------------------------------------------------------------- #
+
+ADMIN_ID = 1
+BOT_ID = 999
+
+
+def _membership_handlers():
+    """(added handler, removed handler) registered for my_chat_member."""
+    callbacks = [h.callback for h in message_router.my_chat_member.handlers]
+    assert len(callbacks) == 2
+    return callbacks[0], callbacks[1]
+
+
+def _membership_event(user_id: int, *, username="someone", first_name="Some <One>"):
+    from types import SimpleNamespace
+    event = MagicMock()
+    event.from_user = SimpleNamespace(
+        id=user_id, username=username, first_name=first_name, last_name=None,
+    )
+    event.chat = SimpleNamespace(id=-100555, title="Test & Group", type=ChatType.SUPERGROUP)
+    event.bot = AsyncMock()
+    event.bot.id = BOT_ID
+    return event
+
+
+def _membership_kwargs():
+    from types import SimpleNamespace
+    admin_service = MagicMock()
+    admin_service.add_or_update_group = AsyncMock()
+    admin_service.remove_group = AsyncMock()
+    return {
+        "admin_service": admin_service,
+        "config": SimpleNamespace(admin_id=ADMIN_ID),
+        "settings_service": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("index,expected", [(0, "добавил(а) бота в группу"), (1, "удалил(а) бота из группы")])
+async def test_admin_notified_when_other_user_changes_membership(monkeypatch, index, expected):
+    import bot.commands
+    monkeypatch.setattr(bot.commands, "set_admin_group_commands", AsyncMock())
+    handler = _membership_handlers()[index]
+    event = _membership_event(user_id=7)
+
+    await handler(event, **_membership_kwargs())
+
+    event.bot.send_message.assert_awaited_once()
+    args, kwargs = event.bot.send_message.call_args
+    assert args[0] == ADMIN_ID
+    text = args[1]
+    assert expected in text
+    assert '<a href="tg://user?id=7">Some &lt;One&gt;</a> (@someone)' in text
+    assert "«Test &amp; Group»" in text
+    assert "<code>-100555</code>" in text
+    assert kwargs["parse_mode"] == "HTML"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("user_id", [ADMIN_ID, BOT_ID])
+async def test_admin_not_notified_about_own_or_bot_actions(monkeypatch, index, user_id):
+    import bot.commands
+    monkeypatch.setattr(bot.commands, "set_admin_group_commands", AsyncMock())
+    handler = _membership_handlers()[index]
+    event = _membership_event(user_id=user_id)
+
+    await handler(event, **_membership_kwargs())
+
+    event.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_notification_failure_does_not_break_handler(monkeypatch):
+    import bot.commands
+    monkeypatch.setattr(bot.commands, "set_admin_group_commands", AsyncMock())
+    _, removed = _membership_handlers()
+    event = _membership_event(user_id=7)
+    event.bot.send_message.side_effect = RuntimeError("bot was blocked by the user")
+    kwargs = _membership_kwargs()
+
+    await removed(event, **kwargs)
+
+    kwargs["admin_service"].remove_group.assert_awaited_once_with(-100555)

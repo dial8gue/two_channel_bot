@@ -540,4 +540,11 @@ EN = {
     "Открой админку из Telegram: кнопка «Mini App» в панели /admin.":
         "Open the admin app from Telegram: the “Mini App” button in the /admin panel.",
     "Эта панель доступна только администратору бота.": "This panel is only available to the bot admin.",
+    # Notifications about the bot being added to / removed from a group
+    "➕ {user} добавил(а) бота в группу «{title}» (ID: <code>{chat_id}</code>).":
+        "➕ {user} added the bot to the group “{title}” (ID: <code>{chat_id}</code>).",
+    "➖ {user} удалил(а) бота из группы «{title}» (ID: <code>{chat_id}</code>). "
+    "Группа и её сообщения удалены из базы.":
+        "➖ {user} removed the bot from the group “{title}” (ID: <code>{chat_id}</code>). "
+        "The group and its messages were deleted from the database.",
 }
