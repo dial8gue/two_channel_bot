@@ -87,6 +87,85 @@ async def _describe_image_if_any(
     return await _extract_image_description(message, openai_client, overrides)
 
 
+# Telegram service accounts that stand in for the real author: 777000 posts
+# channel messages into the linked discussion group, 1087968824 is
+# @GroupAnonymousBot (anonymous group admins). The real author is sender_chat.
+_SERVICE_USER_IDS = {777000, 1087968824}
+
+
+def _message_author(msg: Message) -> str:
+    """Display name of who wrote ``msg``: a channel/chat title or a user, "" if unknown."""
+    sender_chat = getattr(msg, "sender_chat", None)
+    title = getattr(sender_chat, "title", None) if sender_chat is not None else None
+    if isinstance(title, str) and title:
+        return title
+    user = msg.from_user
+    if user is None or getattr(user, "id", None) in _SERVICE_USER_IDS:
+        return ""
+    return get_user_display_name(user, default="")
+
+
+def _has_own_media(message: Message) -> bool:
+    """True if the guest query itself carries an image (it wins over the reply's)."""
+    return bool(message.photo or message.sticker or message.animation)
+
+
+def _build_guest_prompt(
+    message: Message,
+    question: str,
+    image_description: Optional[str],
+    caller_user,
+    bot: Bot,
+) -> str:
+    """
+    Build the user prompt for a guest query.
+
+    Every block says whose it is. Otherwise the model attributes the replied-to
+    text and photo to the person asking (e.g. a post "I'd ask her out" with
+    someone's photo turned into "judging by your 'I'd ask her out'...").
+    """
+    asker = get_user_display_name(caller_user, default="") if caller_user else ""
+    asker_id = getattr(caller_user, "id", None)
+    parts = []
+    if asker:
+        parts.append(f"СПРАШИВАЕТ: {asker}")
+
+    reply = message.reply_to_message
+    foreign_reply = False
+    if reply is not None:
+        reply_text = (reply.text or reply.caption or "").strip()
+        reply_user = reply.from_user
+        if reply_user is not None and reply_user.id == bot.id:
+            header = "ТВОЙ ПРЕДЫДУЩИЙ ОТВЕТ, на который ответил спрашивающий (не повторяй его)"
+        elif asker_id is not None and reply_user is not None and reply_user.id == asker_id \
+                and not getattr(reply, "sender_chat", None):
+            header = "СООБЩЕНИЕ САМОГО СПРАШИВАЮЩЕГО, на которое он ответил"
+        else:
+            foreign_reply = True
+            author = _message_author(reply)
+            header = (
+                f"СООБЩЕНИЕ, НА КОТОРОЕ ОТВЕТИЛ СПРАШИВАЮЩИЙ (автор: {author}, это не спрашивающий)"
+                if author
+                else "СООБЩЕНИЕ, НА КОТОРОЕ ОТВЕТИЛ СПРАШИВАЮЩИЙ (автор неизвестен, это не спрашивающий)"
+            )
+        parts.append(f"{header}:\n{reply_text or '(без текста, только вложение)'}")
+
+    if image_description:
+        if _has_own_media(message) or reply is None:
+            label = "ИЗОБРАЖЕНИЕ, КОТОРОЕ ПРИСЛАЛ СПРАШИВАЮЩИЙ (описание)"
+        else:
+            label = "ИЗОБРАЖЕНИЕ ИЗ СООБЩЕНИЯ, НА КОТОРОЕ ОТВЕТИЛ СПРАШИВАЮЩИЙ (описание)"
+        parts.append(f"{label}:\n{image_description}")
+
+    parts.append(f"ВОПРОС: {question}")
+    if foreign_reply:
+        parts.append(
+            "Ответь спрашивающему. Текст и вложения сообщения, на которое он ответил, "
+            "принадлежат автору этого сообщения: не приписывай их спрашивающему."
+        )
+    return "\n\n".join(parts)
+
+
 async def _resolve_guest_debounce(
     admin_service: AdminService, config: Config
 ) -> int:
@@ -301,39 +380,11 @@ def create_guest_router(config: Config) -> Router:
                     "Коротко отреагируй в своём стиле, не выдумывая содержимое."
                 )
 
-            # 5) Extract the text of the replied-to message, if any.
-            #    Telegram includes reply_to_message in guest_message updates
-            #    exactly so the bot can use it as context. Without this,
-            #    "@bot what does X mean by this?" replying to a text post
-            #    would reach the model as just "what does X mean by this?",
-            #    losing the anchor message entirely.
-            reply_context: Optional[str] = None
-            reply = message.reply_to_message
-            if reply is not None:
-                reply_text = (reply.text or reply.caption or "").strip()
-                if reply_text:
-                    reply_author = ""
-                    if reply.from_user:
-                        reply_author = get_user_display_name(
-                            reply.from_user, default=""
-                        )
-                    reply_context = (
-                        f"{reply_author}: {reply_text}"
-                        if reply_author
-                        else reply_text
-                    )
-
-            # 6) Stitch everything the model should see into one prompt.
-            #    ``answer_question_simple`` has no structured context slot,
-            #    so we prepend the reply quote and/or image description in
-            #    human-readable form.
-            prompt_parts = []
-            if reply_context:
-                prompt_parts.append(f"[Цитата: {reply_context}]")
-            if image_description:
-                prompt_parts.append(f"[Изображение: {image_description}]")
-            prompt_parts.append(question)
-            full_question = "\n\n".join(prompt_parts)
+            # 5-6) One prompt with the asker, the replied-to message and the
+            #    image, each labelled with whose it is (see _build_guest_prompt).
+            full_question = _build_guest_prompt(
+                message, question, image_description, caller_user, bot
+            )
 
             # 7) Ask the model. Guest mode has no chat history, so use the
             # "simple" codepath that doesn't require MessageModel context.

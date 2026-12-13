@@ -589,7 +589,7 @@ async def test_handler_skips_vision_when_disabled_even_if_photo_present():
 
     openai_client.describe_image.assert_not_awaited()
     asked_question = openai_client.answer_question_simple.call_args.args[0]
-    assert "[Изображение" not in asked_question
+    assert "ИЗОБРАЖЕНИЕ" not in asked_question
 
 
 @pytest.mark.asyncio
@@ -682,7 +682,7 @@ async def test_handler_proceeds_when_vision_fails_with_openai_error():
     openai_client.answer_question_simple.assert_awaited_once()
     message.answer_guest_query.assert_called_once()
     asked_question = openai_client.answer_question_simple.call_args.args[0]
-    assert "[Изображение" not in asked_question
+    assert "ИЗОБРАЖЕНИЕ" not in asked_question
 
 
 # --------------------------------------------------------------------------- #
@@ -1298,3 +1298,120 @@ async def test_guest_sticker_without_vision_does_not_invent_a_picture():
     openai_client.describe_image.assert_not_awaited()
     assert "Что на этом изображении" not in asked
     assert "не выдумывая содержимое" in asked
+
+
+# --------------------------------------------------------------------------- #
+# Who is who: asker vs. author of the replied-to message                      #
+# --------------------------------------------------------------------------- #
+
+
+async def _ask(message, openai_client=None, bot=None):
+    openai_client = openai_client or _make_openai_client()
+    bot = bot or _make_bot(username="mybot")
+    await _extract_handler(create_guest_router(_make_config()))(
+        message=message, bot=bot,
+        openai_client=openai_client, admin_service=_make_admin_service(),
+        debounce_manager=_make_debounce_manager(), config=_make_config(),
+    )
+    return openai_client.answer_question_simple.call_args.args[0]
+
+
+def _make_channel_post(text: str, title: str = "Новости района"):
+    """A channel post in the linked group: from_user is the 777000 service account."""
+    post = MagicMock()
+    post.text = None
+    post.caption = text
+    post.photo = [_make_photo(file_id="fid-post")]
+    post.sticker = None
+    post.animation = None
+    service = MagicMock()
+    service.id = 777000
+    service.username = None
+    service.first_name = "Telegram"
+    post.from_user = service
+    post.sender_chat = MagicMock()
+    post.sender_chat.title = title
+    return post
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_channel_post_photo_is_not_attributed_to_the_asker():
+    post = _make_channel_post("вот бы подкатить")
+    message = _make_message(text="@mybot кто на фото?", reply_to_message=post)
+    openai_client = _make_openai_client(vision_enabled=True, describe_image_result="Девушка в кафе.")
+
+    async def fake_download(_file, destination):
+        destination.write(b"\x00")
+    message.bot.download = AsyncMock(side_effect=fake_download)
+
+    prompt = await _ask(message, openai_client)
+
+    assert "СПРАШИВАЕТ: @alice" in prompt
+    assert "(автор: Новости района, это не спрашивающий):\nвот бы подкатить" in prompt
+    assert "Telegram" not in prompt
+    assert "ИЗОБРАЖЕНИЕ ИЗ СООБЩЕНИЯ, НА КОТОРОЕ ОТВЕТИЛ СПРАШИВАЮЩИЙ (описание):\nДевушка в кафе." in prompt
+    assert "не приписывай их спрашивающему" in prompt
+    assert prompt.index("ВОПРОС: кто на фото?") > prompt.index("Девушка в кафе.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reply_from_user_names_the_author():
+    replied = _make_replied_text("вот бы подкатить", username="bob")
+    replied.sender_chat = None
+    prompt = await _ask(_make_message(text="@mybot кто это?", reply_to_message=replied))
+
+    assert "(автор: @bob, это не спрашивающий):\nвот бы подкатить" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reply_without_known_author_still_says_it_is_not_the_asker():
+    replied = _make_replied_text("анонимный текст", username=None, first_name=None)
+    replied.sender_chat = None
+    prompt = await _ask(_make_message(text="@mybot что это?", reply_to_message=replied))
+
+    assert "(автор неизвестен, это не спрашивающий)" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_own_photo_is_labelled_as_sent_by_the_asker():
+    replied = _make_replied_text("смотрите, что нашёл", username="bob")
+    replied.sender_chat = None
+    message = _make_message(text="@mybot что это?", photo=[_make_photo()], reply_to_message=replied)
+    openai_client = _make_openai_client(vision_enabled=True, describe_image_result="Гриб.")
+
+    async def fake_download(_file, destination):
+        destination.write(b"\x00")
+    message.bot.download = AsyncMock(side_effect=fake_download)
+
+    prompt = await _ask(message, openai_client)
+
+    assert "ИЗОБРАЖЕНИЕ, КОТОРОЕ ПРИСЛАЛ СПРАШИВАЮЩИЙ (описание):\nГриб." in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reply_to_own_message_is_marked_as_the_askers():
+    replied = _make_replied_text("мой старый пост", username="alice")
+    replied.from_user.id = 42
+    replied.sender_chat = None
+    prompt = await _ask(_make_message(text="@mybot оцени", reply_to_message=replied))
+
+    assert "СООБЩЕНИЕ САМОГО СПРАШИВАЮЩЕГО" in prompt
+    assert "не приписывай" not in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reply_to_bot_answer_is_marked_as_its_own():
+    bot = _make_bot(username="mybot")
+    bot.id = 555
+    replied = _make_replied_text("прошлый ответ", username="mybot")
+    replied.from_user.id = 555
+    replied.sender_chat = None
+    prompt = await _ask(_make_message(text="@mybot а подробнее?", reply_to_message=replied), bot=bot)
+
+    assert "ТВОЙ ПРЕДЫДУЩИЙ ОТВЕТ" in prompt
