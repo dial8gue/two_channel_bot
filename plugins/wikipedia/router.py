@@ -57,6 +57,8 @@ TEXT_GROUP_LANGUAGE = (
     "Статья на другом языке: /wiki и код языка, например /wiki en."
 )
 TEXT_COOLDOWN = "⏳ Подожди {seconds} сек."
+# Under a group article: who asked for it (a "More" press is anonymous otherwise)
+TEXT_REQUESTED_BY = "🙋 По запросу: {name}"
 TEXT_GUEST_LANGUAGE = (
     "Язык статей выбирается в личном чате с ботом: /wiki_lang. "
     "Статья на другом языке: /wiki и код языка, например /wiki en."
@@ -203,16 +205,20 @@ class WikipediaHandlers:
             return 0
         return self.cooldowns.hit(("private", user.id), settings_service.get(PRIVATE_COOLDOWN_KEY))
 
-    async def send_article(self, message: Message, language: str, fixed: bool = False) -> None:
+    async def send_article(self, message: Message, language: str, fixed: bool = False,
+                           requester: Optional[User] = None) -> None:
         """
         Fetch a random article and send it to the chat of ``message`` (same topic).
 
         ``fixed``: the language was asked for explicitly, the "More" button keeps it;
         otherwise "More" takes the chat's language at the moment it is pressed.
+        ``requester``: in groups their name is shown under the article (plain text,
+        no mention, so nobody gets notified).
         """
         chat = message.chat
         private = chat.type == ChatType.PRIVATE
         keyboard = article_keyboard(private, language if fixed else None)
+        name = requester.full_name.strip() if requester is not None and not private else ""
         try:
             await message.bot.send_chat_action(
                 chat.id, ChatAction.TYPING,
@@ -222,10 +228,16 @@ class WikipediaHandlers:
             logger.debug(f"Typing action failed: {e}")
         article = await self.service.get_random_article(language)
         if article is None:
-            await message.answer(self._failure_text(), reply_markup=keyboard, parse_mode=None)
+            text = self._failure_text()
+            if name:
+                text += "\n\n" + TEXT_REQUESTED_BY.format(name=name)
+            await message.answer(text, reply_markup=keyboard, parse_mode=None)
             return
+        text = article_text(article)
+        if name:
+            text += "\n\n" + TEXT_REQUESTED_BY.format(name=escape(name))
         await message.answer(
-            article_text(article),
+            text,
             parse_mode=ParseMode.HTML,
             reply_markup=keyboard,
             link_preview_options=LinkPreviewOptions(is_disabled=False, url=article.url),
@@ -247,10 +259,10 @@ class WikipediaHandlers:
             await message.answer(TEXT_COOLDOWN.format(seconds=seconds), parse_mode=None)
             return
         if argument:
-            await self.send_article(message, argument, fixed=True)
+            await self.send_article(message, argument, fixed=True, requester=message.from_user)
             return
         language = await chat_language(message.chat, message.from_user, settings_service, self.storage)
-        await self.send_article(message, language)
+        await self.send_article(message, language, requester=message.from_user)
 
     async def wiki_language(self, message: Message, command: Optional[CommandObject]) -> None:
         if message.chat.type != ChatType.PRIVATE or message.from_user is None:
@@ -341,11 +353,12 @@ class WikipediaHandlers:
             return
         await callback.answer()
         _, fixed_language = parse_more(callback.data)
+        # callback.message is the bot's article: the presser is callback.from_user
         if fixed_language:
-            await self.send_article(message, fixed_language, fixed=True)
+            await self.send_article(message, fixed_language, fixed=True, requester=callback.from_user)
             return
         language = await chat_language(chat, callback.from_user, settings_service, self.storage)
-        await self.send_article(message, language)
+        await self.send_article(message, language, requester=callback.from_user)
 
     async def languages(self, callback: CallbackQuery, settings_service) -> None:
         message = callback.message

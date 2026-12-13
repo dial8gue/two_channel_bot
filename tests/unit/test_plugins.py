@@ -323,6 +323,35 @@ class TestWikipediaHandlers:
         buttons = message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0]
         assert buttons[0].callback_data == "wiki:more:ja"
 
+    async def test_group_article_shows_who_asked(self):
+        handlers, service, _ = _handlers()
+        settings = _settings()
+        await settings.set(GROUP_KEY, True)
+        bot_user = User(id=999, is_bot=True, first_name="Bot")
+        message = _message(chat=_chat(GROUP, "supergroup"), user=bot_user)
+        callback = _callback(wiki.CALLBACK_MORE, message)
+        callback.from_user = User(id=USER_ID, is_bot=False, first_name="Bob", last_name="<x>")
+        await handlers.more(callback, settings)
+        text = message.answer.await_args.args[0]
+        # The presser, not the author of the bot's message; plain escaped name, no mention link
+        assert text.endswith("\n\n" + wiki.TEXT_REQUESTED_BY.format(name="Bob &lt;x&gt;"))
+        assert "tg://" not in text
+
+        group_message = _message(chat=_chat(OTHER_GROUP, "group"))
+        await handlers.wiki(group_message, settings)
+        assert group_message.answer.await_args.args[0].endswith("🙋 По запросу: Alice")
+        private = _message()
+        await handlers.wiki(private, settings)
+        assert "По запросу" not in private.answer.await_args.args[0]
+
+    async def test_group_fetch_error_shows_who_asked(self):
+        handlers, _, _ = _handlers(article=None)
+        message = _message(chat=_chat(GROUP, "supergroup"))
+        await handlers.wiki(message, _settings())
+        assert message.answer.await_args.args[0] == (
+            wiki.TEXT_FETCH_ERROR + "\n\n" + wiki.TEXT_REQUESTED_BY.format(name="Alice")
+        )
+
     def test_parse_more(self):
         assert wiki.parse_more("wiki:more") == (True, None)
         assert wiki.parse_more("wiki:more:de") == (True, "de")
