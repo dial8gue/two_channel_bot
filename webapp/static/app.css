@@ -339,6 +339,21 @@ textarea {
 body.android .search { padding: 0 var(--cell-pad) 12px; }
 body.android .search input { border-radius: 22px; height: 40px; padding: 0 16px; }
 
+/* Filter pills above a list */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 0 12px; }
+.chip {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 16px;
+  background: var(--section-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+.chip.on { background: var(--accent); color: #fff; }
+body.android .chips { padding: 0 var(--cell-pad) 12px; }
+
 .footer-row { display: flex; justify-content: space-between; gap: 12px; }
 .counter { flex: none; }
 .counter.over { color: var(--danger); }

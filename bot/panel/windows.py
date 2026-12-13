@@ -32,7 +32,8 @@ from services.settings_service import (
     KIND_URL, MAX_PERSONA_LENGTH, SECTIONS_BY_ID, THREADS_SCOPE, get_spec, main_sections,
     plugin_sections, scope_sections, scope_specs, section_specs,
 )
-from services.thread_service import ALLOWED, BLOCKED, PENDING
+from bot.thread_users_text import access_label, default_hint
+from services.thread_service import ALLOWED, BLOCKED, PENDING, STATUS_DEFAULT
 from utils.i18n import error_text, tr
 
 
@@ -993,39 +994,73 @@ async def on_alias_input(message: Message, widget: MessageInput, manager: Dialog
 # ---------------------------------------------------------------------- #
 
 THREAD_STATUS_ICONS = {ALLOWED: "✅", BLOCKED: "⛔", PENDING: "⏳"}
+# Icon of a user without an own status (access follows the mode)
+THREAD_DEFAULT_ICON = "⚪"
+THREAD_FILTER_KEY = "thr_filter"
+THREAD_QUERY_KEY = "thr_query"
+THREAD_SCROLL_ID = "thr_users_scroll"
 
 
-def _thread_status_text(status: Optional[str], lang: str) -> str:
-    if status == ALLOWED:
-        return tr("✅ разрешён", lang)
-    if status == BLOCKED:
-        return tr("⛔ заблокирован", lang)
-    if status == PENDING:
-        return tr("⏳ ждёт решения", lang)
-    return tr("нет в списке", lang)
+async def _reset_thread_users_page(manager: DialogManager) -> None:
+    scroll = manager.find(THREAD_SCROLL_ID)
+    if scroll is not None:
+        await scroll.set_page(0)
 
 
 async def thread_users_getter(dialog_manager: DialogManager, thread_service, settings_service, **_):
     lang = panel_lang(dialog_manager)
-    users = await thread_service.list_users()
+    data = dialog_manager.dialog_data
+    if THREAD_FILTER_KEY not in data:
+        # Requests waiting for a decision are shown first when there are any
+        counts = (await thread_service.list_users())["counts"]
+        data[THREAD_FILTER_KEY] = PENDING if counts[PENDING] else "all"
+    current = data[THREAD_FILTER_KEY]
+    query = data.get(THREAD_QUERY_KEY, "")
+    result = await thread_service.list_users(current, query)
+    users, counts = result["users"], result["counts"]
     text = tr(
         "👤 <b>Пользователи тредов</b> ({count})\n"
         "Доступ: {mode}\n\n"
-        "✅ — разрешён, ⏳ — ждёт решения, ⛔ — заблокирован. Число — тем у пользователя.\n"
-        "Чтобы разрешить доступ заранее, пришли id пользователя.",
-        lang, count=len(users), mode=esc(settings_service.display("threads_access", lang=lang)),
+        "Пришли имя или @username, чтобы найти человека, или id, чтобы открыть его карточку.\n"
+        "✅ разрешён, ⏳ ждёт решения, ⛔ заблокирован, ⚪ по умолчанию. Число — тем у пользователя.",
+        lang, count=counts["all"], mode=esc(settings_service.display("threads_access", lang=lang)),
     )
-    if not users:
-        text += "\n\n" + tr("Пока никто не писал боту.", lang)
-    error = dialog_manager.dialog_data.pop("error", None)
+    if query:
+        text += "\n\n" + tr("🔎 Поиск «{query}»: найдено {count}", lang, query=esc(query), count=len(users))
+    elif not users:
+        text += "\n\n" + (tr("Пока никто не писал боту.", lang) if current == "all"
+                          else tr("В этом фильтре никого нет.", lang))
+    error = data.pop("error", None)
     if error:
         text += f"\n\n{_err(error)}"
+    filters = [
+        {"index": "all", "text": tr("Все · {count}", lang, count=counts["all"]), "current": current == "all"},
+    ] + [
+        {"index": value, "text": f"{THREAD_STATUS_ICONS[value]} {counts[value]}", "current": current == value}
+        for value in (PENDING, ALLOWED, BLOCKED)
+    ]
     items = [
         {"id": str(u["user_id"]),
-         "text": short(f"{THREAD_STATUS_ICONS.get(u['status'], '·')} {u['name']} · {u['threads']}", 48)}
+         "text": short(f"{THREAD_STATUS_ICONS.get(u['status'], THREAD_DEFAULT_ICON)} "
+                       f"{u['name']} · {u['threads']}", 48)}
         for u in users
     ]
-    return {"text": text + _pop_flash(dialog_manager), "users": items}
+    return {
+        "text": text + _pop_flash(dialog_manager),
+        "filters": filters,
+        "users": items,
+        "has_query": bool(query),
+    }
+
+
+async def on_thread_filter_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    manager.dialog_data[THREAD_FILTER_KEY] = item_id
+    await _reset_thread_users_page(manager)
+
+
+async def on_thread_search_clear(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data.pop(THREAD_QUERY_KEY, None)
+    await _reset_thread_users_page(manager)
 
 
 async def on_thread_user_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
@@ -1033,22 +1068,31 @@ async def on_thread_user_selected(callback: CallbackQuery, widget, manager: Dial
     await manager.switch_to(Panel.thread_user)
 
 
-async def on_thread_user_add(message: Message, widget: MessageInput, manager: DialogManager):
+async def on_thread_users_text(message: Message, widget: MessageInput, manager: DialogManager):
+    """An id or @username opens the card, any other text searches the list."""
     raw = (message.text or "").strip()
     await _delete_quietly(message)
     manager.show_mode = ShowMode.EDIT
-    if not raw.isdigit() or int(raw) <= 0:
-        manager.dialog_data["error"] = _t(manager, "Нужен числовой id пользователя.")
+    if not raw:
         return
-    user_id = int(raw)
-    await _data(manager, "thread_service").set_user_status(user_id, ALLOWED)
-    _set_flash(manager, _ok(_t(manager, "Доступ разрешён")))
-    manager.dialog_data["thread_user"] = user_id
-    await manager.switch_to(Panel.thread_user, show_mode=ShowMode.EDIT)
+    thread_service = _data(manager, "thread_service")
+    if raw.isdigit() or (raw.startswith("@") and " " not in raw):
+        user_id = await thread_service.resolve_user(raw)
+        if user_id is None:
+            manager.dialog_data["error"] = _t(manager, "Пользователь не найден")
+            return
+        manager.dialog_data["thread_user"] = user_id
+        await manager.switch_to(Panel.thread_user, show_mode=ShowMode.EDIT)
+        return
+    manager.dialog_data[THREAD_QUERY_KEY] = raw[:64]
+    # Search in the whole list, not only in the chosen filter
+    manager.dialog_data[THREAD_FILTER_KEY] = "all"
+    await _reset_thread_users_page(manager)
 
 
 async def on_thread_users_back(callback: CallbackQuery, button: Button, manager: DialogManager):
-    manager.dialog_data.pop(SCOPE_KEY, None)
+    for key in (SCOPE_KEY, THREAD_FILTER_KEY, THREAD_QUERY_KEY):
+        manager.dialog_data.pop(key, None)
     manager.dialog_data["section"] = "threads"
     await manager.switch_to(Panel.section)
 
@@ -1056,25 +1100,40 @@ async def on_thread_users_back(callback: CallbackQuery, button: Button, manager:
 async def thread_user_getter(dialog_manager: DialogManager, thread_service, **_):
     lang = panel_lang(dialog_manager)
     card = await thread_service.user_card(dialog_manager.dialog_data["thread_user"])
-    text = f"👤 <b>{esc(card['name'])}</b>\n" + tr(
+    text = f"👤 <b>{esc(card['name'])}</b>\n"
+    if card["username"]:
+        text += f"@{esc(card['username'])}\n"
+    text += tr(
         "ID: <code>{user_id}</code>\n"
-        "Статус: {status}\n"
+        "Доступ: {access}\n"
         "Тем: {threads} · сообщений: {messages}\n"
         "Сегодня: запросов {requests}, токенов {tokens}",
         lang,
-        user_id=card["user_id"], status=_thread_status_text(card["status"], lang),
+        user_id=card["user_id"], access=access_label(card, thread_service.access_mode, lang),
         threads=card["threads"], messages=card["messages"],
         requests=card["requests_today"], tokens=card["tokens_today"],
-    ) + _pop_flash(dialog_manager)
-    options = ((ALLOWED, tr("✅ Разрешить", lang)), (BLOCKED, tr("⛔ Заблокировать", lang)))
+    )
+    if card["last_activity"]:
+        text += "\n" + tr("Последняя активность: {date}", lang, date=esc(card["last_activity"]))
+    text += "\n\n" + tr("<b>Статус</b>", lang) + "\n" + esc(default_hint(thread_service, lang))
+    if card["status"] == PENDING:
+        text += "\n" + tr("Запрос ждёт решения: «По умолчанию» отклонит его, пользователь сможет запросить снова.", lang)
+    text += _pop_flash(dialog_manager)
+    current = card["status"] if card["status"] in (ALLOWED, BLOCKED) else (
+        STATUS_DEFAULT if card["status"] is None else None
+    )
+    options = (
+        (ALLOWED, tr("✅ Разрешён", lang)),
+        (STATUS_DEFAULT, tr("⚪ По умолчанию", lang)),
+        (BLOCKED, tr("⛔ Заблокирован", lang)),
+    )
     statuses = [
-        {"index": value, "text": label, "current": value == card["status"]}
+        {"index": value, "text": label, "current": value == current}
         for value, label in options
     ]
     return {
         "text": text,
         "statuses": statuses,
-        "in_list": card["status"] is not None,
         "has_threads": card["threads"] > 0,
     }
 
@@ -1083,20 +1142,16 @@ async def on_thread_status_selected(callback: CallbackQuery, widget, manager: Di
     thread_service = _data(manager, "thread_service")
     user_id = manager.dialog_data["thread_user"]
     previous = await thread_service.get_user(user_id)
-    await thread_service.set_user_status(user_id, item_id)
+    await thread_service.set_user_choice(user_id, item_id)
     if item_id == ALLOWED:
         _set_flash(manager, _ok(_t(manager, "Доступ разрешён")))
         if previous is not None and previous.status == PENDING:
             from bot.routers.thread_router import notify_user_granted
             await notify_user_granted(_data(manager, "bot"), user_id)
-    else:
+    elif item_id == BLOCKED:
         _set_flash(manager, _ok(_t(manager, "Пользователь заблокирован")))
-
-
-async def on_thread_user_remove(callback: CallbackQuery, button: Button, manager: DialogManager):
-    await _data(manager, "thread_service").remove_user(manager.dialog_data["thread_user"])
-    _set_flash(manager, _ok(_t(manager, "Пользователь убран из списка")))
-    await manager.switch_to(Panel.thread_users)
+    else:
+        _set_flash(manager, _ok(_t(manager, "Статус сброшен: доступ как у всех по умолчанию")))
 
 
 async def thread_user_clear_getter(dialog_manager: DialogManager, thread_service, **_):
@@ -1385,13 +1440,22 @@ def create_panel_dialog() -> Dialog:
             state=Panel.clear_db, getter=_clear_db_getter,
         ),
         _window(
-            MessageInput(on_thread_user_add, content_types=[ContentType.TEXT]),
+            MessageInput(on_thread_users_text, content_types=[ContentType.TEXT]),
+            Group(
+                OptionSelect(
+                    Format("{item[text]}"), id="thr_filter", item_id_getter=lambda x: x["index"],
+                    items="filters", on_click=on_thread_filter_selected,
+                ),
+                width=4,
+            ),
+            Button(Tr("✖️ Сбросить поиск"), id="thr_search_clear", on_click=on_thread_search_clear,
+                   when=F["has_query"]),
             ScrollingGroup(
                 Select(
                     Format("{item[text]}"), id="thr_user", item_id_getter=lambda x: x["id"],
                     items="users", on_click=on_thread_user_selected,
                 ),
-                id="thr_users_scroll", width=1, height=8, hide_on_single_page=True,
+                id=THREAD_SCROLL_ID, width=1, height=8, hide_on_single_page=True,
             ),
             Button(Tr("⬅️ Треды"), id="thr_users_back", on_click=on_thread_users_back),
             state=Panel.thread_users, getter=thread_users_getter,
@@ -1402,10 +1466,8 @@ def create_panel_dialog() -> Dialog:
                     Format("{item[text]}"), id="thr_status", item_id_getter=lambda x: x["index"],
                     items="statuses", on_click=on_thread_status_selected,
                 ),
-                width=2,
+                width=1,
             ),
-            Button(Tr("➖ Убрать из списка"), id="thr_user_remove", on_click=on_thread_user_remove,
-                   when=F["in_list"]),
             SwitchTo(Tr("🗑️ Забыть треды"), id="thr_user_clear", state=Panel.thread_user_clear,
                      when=F["has_threads"], style=DANGER),
             SwitchTo(Tr("⬅️ К списку"), id="thr_user_back", state=Panel.thread_users),

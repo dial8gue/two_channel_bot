@@ -24,7 +24,8 @@ from services.broadcast_service import AUDIENCES, MAX_TEXT_LENGTH, text_draft
 from services.settings_service import (
     SECTIONS, SETTINGS_BY_KEY, THREADS_SCOPE, scope_sections, scope_specs, section_specs,
 )
-from services.thread_service import ALLOWED, BLOCKED, PENDING
+from bot.thread_users_text import access_label, default_hint
+from services.thread_service import ALLOWED, BLOCKED, PENDING, STATUS_DEFAULT, USER_FILTERS
 from utils.i18n import error_text, lang_for, messages, tr, ui_language_setting
 from webapp.auth import AuthError, authenticate
 
@@ -496,52 +497,85 @@ def _thread_service(request: web.Request):
     return service
 
 
+THREAD_USERS_PAGE = 50
+THREAD_USERS_PAGE_MAX = 200
+
+
+def _thread_user_json(request: web.Request, service, user: Dict) -> Dict:
+    return {**user, "access_label": access_label(user, service.access_mode, _lang(request))}
+
+
+async def _thread_card_json(request: web.Request, service, user_id: int) -> Dict:
+    card = _thread_user_json(request, service, await service.user_card(user_id))
+    card["default_hint"] = default_hint(service, _lang(request))
+    return card
+
+
+def _query_int(request: web.Request, name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(request.query.get(name, default))
+    except ValueError:
+        raise _bad_request(request, "Некорректный параметр запроса")
+    return min(max(value, low), high)
+
+
 async def get_threads(request: web.Request) -> web.Response:
-    """Statistics of threads and the list of their users."""
+    """
+    Statistics of threads and one page of their users.
+
+    Query: status (all | pending | allowed | blocked), q (name, @username or id),
+    offset, limit (default 50, at most 200).
+    """
     service = _thread_service(request)
-    return web.json_response({"stats": await service.stats(), "users": await service.list_users()})
+    status = request.query.get("status", "all")
+    if status not in USER_FILTERS:
+        return _fail(request, "Неизвестный статус")
+    offset = _query_int(request, "offset", 0, 0, 10 ** 9)
+    limit = _query_int(request, "limit", THREAD_USERS_PAGE, 1, THREAD_USERS_PAGE_MAX)
+    data = await service.list_users(status, request.query.get("q", ""))
+    users = data["users"]
+    page = users[offset:offset + limit]
+    next_offset = offset + limit if offset + limit < len(users) else None
+    return web.json_response({
+        "stats": await service.stats(),
+        "mode": service.access_mode,
+        "counts": data["counts"],
+        "total": len(users),
+        "next_offset": next_offset,
+        "users": [_thread_user_json(request, service, user) for user in page],
+    })
 
 
 async def get_thread_user(request: web.Request) -> web.Response:
-    return web.json_response(await _thread_service(request).user_card(_user_id(request)))
-
-
-async def add_thread_user(request: web.Request) -> web.Response:
-    """Allow a user by id before they write to the bot."""
-    body = await _json(request)
-    try:
-        user_id = int(str(body.get("user_id", "")).strip())
-    except ValueError:
-        return _fail(request, "Нужен числовой id пользователя.")
-    if user_id <= 0:
-        return _fail(request, "Нужен числовой id пользователя.")
     service = _thread_service(request)
-    await service.set_user_status(user_id, ALLOWED)
-    return web.json_response(await service.user_card(user_id))
+    return web.json_response(await _thread_card_json(request, service, _user_id(request)))
+
+
+async def resolve_thread_user(request: web.Request) -> web.Response:
+    """Open a card by a typed id or @username (an id may be of a user who never wrote)."""
+    service = _thread_service(request)
+    user_id = await service.resolve_user(request.query.get("ref", ""))
+    if user_id is None:
+        return _fail(request, "Пользователь не найден", status=404)
+    return web.json_response(await _thread_card_json(request, service, user_id))
 
 
 async def set_thread_user_status(request: web.Request) -> web.Response:
+    """Status choice: allowed, blocked or default (access follows the access mode)."""
     body = await _json(request)
     status = body.get("status")
-    if status not in (ALLOWED, BLOCKED):
+    if status not in (ALLOWED, BLOCKED, STATUS_DEFAULT):
         return _fail(request, "Неизвестный статус")
     service = _thread_service(request)
     user_id = _user_id(request)
     previous = await service.get_user(user_id)
-    await service.set_user_status(user_id, status)
+    await service.set_user_choice(user_id, status)
     if status == ALLOWED and previous is not None and previous.status == PENDING:
         from bot.routers.thread_router import notify_user_granted
         await notify_user_granted(_deps(request)["bot"], user_id)
     logger.info("Thread user status changed from Mini App",
                 extra={"user_id": user_id, "status": status, "admin_id": request["user_id"]})
-    return web.json_response(await service.user_card(user_id))
-
-
-async def remove_thread_user(request: web.Request) -> web.Response:
-    service = _thread_service(request)
-    user_id = _user_id(request)
-    await service.remove_user(user_id)
-    return web.json_response(await service.user_card(user_id))
+    return web.json_response(await _thread_card_json(request, service, user_id))
 
 
 async def forget_thread_user(request: web.Request) -> web.Response:
@@ -551,7 +585,7 @@ async def forget_thread_user(request: web.Request) -> web.Response:
     service = _thread_service(request)
     user_id = _user_id(request)
     removed = await service.forget_user_threads(user_id)
-    card = await service.user_card(user_id)
+    card = await _thread_card_json(request, service, user_id)
     card["removed"] = removed
     return web.json_response(card)
 
@@ -703,10 +737,9 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     app.router.add_post("/api/people/{user_id}/aliases/clear", clear_aliases)
     app.router.add_post("/api/people/{user_id}/gender", set_gender)
     app.router.add_get("/api/threads", get_threads)
-    app.router.add_post("/api/threads/users", add_thread_user)
+    app.router.add_get("/api/threads/resolve", resolve_thread_user)
     app.router.add_get("/api/threads/users/{user_id}", get_thread_user)
     app.router.add_post("/api/threads/users/{user_id}/status", set_thread_user_status)
-    app.router.add_post("/api/threads/users/{user_id}/remove", remove_thread_user)
     app.router.add_post("/api/threads/users/{user_id}/forget", forget_thread_user)
     app.router.add_get("/api/broadcasts/targets", get_broadcast_targets)
     app.router.add_get("/api/broadcasts", get_broadcasts)

@@ -6,10 +6,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram.exceptions import TelegramBadRequest
+from aiogram_dialog.test_tools.keyboard import InlineButtonTextLocator
 from aiohttp.test_utils import TestClient, TestServer
 
 from bot.routers import thread_router as tr_mod
 from bot.routers.thread_router import extract_quote, handle_thread_message, send_answer
+from database.broadcast_repository import PrivateUserRepository
 from database.connection import DatabaseConnection
 from database.thread_repository import ThreadRepository, ThreadUserRepository
 from openai_client.client import OpenAIClient
@@ -133,9 +135,56 @@ class TestAccess:
         await service.set_user_status(USER, ALLOWED, "Аня")
         await service.set_user_status(USER + 1, BLOCKED, "Боб")
         await service.request_access(USER + 2, "Вера")
-        users = await service.list_users()
-        assert [u["status"] for u in users] == [PENDING, ALLOWED, BLOCKED]
-        assert users[0]["name"] == "Вера"
+        users = (await service.list_users())["users"]
+        assert users[0]["status"] == PENDING and users[0]["name"] == "Вера"
+        assert {u["status"] for u in users[1:]} == {ALLOWED, BLOCKED}
+
+    async def test_list_has_everyone_who_wrote(self, service, config, db):
+        """Mode "all": people without a status are listed too (from private chats and topics)."""
+        config.threads_access = "all"
+        private = PrivateUserRepository(db)
+        await private.touch(USER, "Анна Петрова", "anna_p")
+        await private.touch(ADMIN, "Админ", "boss")
+        await service.register_thread(USER + 1, TOPIC, USER + 1)
+        await service.record_usage(USER, 50)
+        await service.set_user_status(USER + 2, BLOCKED, "Боб")
+
+        data = await service.list_users()
+        by_id = {u["user_id"]: u for u in data["users"]}
+        assert set(by_id) == {USER, USER + 1, USER + 2}  # the admin is not listed
+        assert by_id[USER]["name"] == "Анна Петрова" and by_id[USER]["username"] == "anna_p"
+        assert by_id[USER]["status"] is None and by_id[USER]["access"] == ACCESS_OK
+        assert by_id[USER]["tokens_today"] == 50 and by_id[USER]["last_activity"]
+        assert by_id[USER + 1]["threads"] == 1 and by_id[USER + 1]["name"] == str(USER + 1)
+        assert by_id[USER + 2]["access"] == ACCESS_BLOCKED
+        assert data["counts"] == {"all": 3, PENDING: 0, ALLOWED: 0, BLOCKED: 1}
+
+        blocked = await service.list_users(BLOCKED)
+        assert [u["user_id"] for u in blocked["users"]] == [USER + 2]
+        # Case-insensitive search by name (Cyrillic), @username and id
+        assert [u["user_id"] for u in (await service.list_users(query="анна"))["users"]] == [USER]
+        assert [u["user_id"] for u in (await service.list_users(query="@ANNA"))["users"]] == [USER]
+        assert [u["user_id"] for u in (await service.list_users(query=str(USER + 1)))["users"]] == [USER + 1]
+
+    async def test_resolve_and_default_choice(self, service, db, config):
+        await PrivateUserRepository(db).touch(USER, "Анна", "anna_p")
+        assert await service.resolve_user("@Anna_P") == USER
+        assert await service.resolve_user("@nobody") is None
+        assert await service.resolve_user("777") == 777
+        assert await service.resolve_user("0") is None and await service.resolve_user("abc") is None
+
+        await service.set_user_choice(USER, BLOCKED)
+        assert (await service.user_card(USER))["access"] == ACCESS_BLOCKED
+        await service.set_user_choice(USER, "default")
+        card = await service.user_card(USER)
+        assert card["status"] is None and card["access"] == ACCESS_DENIED
+        config.threads_access = "all"
+        assert (await service.user_card(USER))["access"] == ACCESS_OK
+        with pytest.raises(ValueError):
+            await service.set_user_choice(USER, PENDING)
+        # Unknown id typed by the admin
+        card = await service.user_card(777)
+        assert card["name"] == "777" and card["threads"] == 0 and card["status"] is None
 
 
 @pytest.mark.unit
@@ -582,7 +631,7 @@ class TestPanel:
         assert panel.settings.group_overrides(THREADS_SCOPE) == {"inline_max_tokens": 2000}
         assert panel.settings.get("inline_max_tokens") != 2000
 
-    async def test_users_add_by_id_and_block(self, panel, service):
+    async def test_users_open_by_id_and_set_status(self, panel, service):
         message = await open_panel(panel)
         message = await click_on(panel, message, "🧵 Треды")
         message = await click_on(panel, message, "👤 Пользователи тредов")
@@ -590,10 +639,60 @@ class TestPanel:
         panel.mm.reset_history()
         await panel.client.send("777")
         message = panel.mm.last_message()
-        assert "777" in message.text and "разрешён" in message.text
-        message = await click_on(panel, message, "⛔ Заблокировать")
+        # The id opens the card; nothing is changed yet
+        assert "777" in message.text and "нет доступа" in message.text
+        assert await service.get_user(777) is None
+        texts = [b.text for b in all_buttons(message)]
+        assert "⚪ По умолчанию" in texts and "➖ Убрать из списка" not in texts
+        message = await click_on(panel, message, "✅ Разрешён")
+        assert await service.check_access(777) == ACCESS_OK
+        message = await click_on(panel, message, "⛔ Заблокирован")
         assert "заблокирован" in message.text
         assert await service.check_access(777) == ACCESS_BLOCKED
+        message = await click_on(panel, message, "⚪ По умолчанию")
+        assert "Статус сброшен" in message.text
+        assert await service.get_user(777) is None
+
+    async def test_users_filter_and_search(self, panel, service, config, db):
+        config.threads_access = "all"
+        private = PrivateUserRepository(db)
+        await private.touch(USER, "Анна", "anna_p")
+        await private.touch(USER + 1, "Борис", None)
+        await service.set_user_status(USER + 2, PENDING, "Вера")  # left from the "by list" mode
+        message = await open_panel(panel)
+        message = await click_on(panel, message, "🧵 Треды")
+        message = await click_on(panel, message, "👤 Пользователи тредов")
+        # Requests waiting for a decision are shown first
+        texts = [b.text for b in all_buttons(message)]
+        assert "⏳ 1" in texts and any("Вера" in t for t in texts)
+        assert not any("Анна" in t for t in texts)
+        message = await click_on(panel, message, "Все · 3")
+        texts = [b.text for b in all_buttons(message)]
+        assert any("Анна" in t for t in texts) and any("Борис" in t for t in texts)
+
+        panel.mm.reset_history()
+        await panel.client.send("анн")
+        message = panel.mm.last_message()
+        assert "найдено 1" in message.text
+        texts = [b.text for b in all_buttons(message)]
+        assert any("Анна" in t for t in texts) and not any("Борис" in t for t in texts)
+        message = await click_regex(panel, message, ".*Анна.*")
+        assert "@anna_p" in message.text and "есть доступ" in message.text
+
+        message = await click_regex(panel, message, ".*К списку")
+        message = await click_regex(panel, message, ".*Сбросить поиск")
+        assert any("Борис" in b.text for b in all_buttons(message))
+
+        panel.mm.reset_history()
+        await panel.client.send("@nobody")
+        assert "Пользователь не найден" in panel.mm.last_message().text
+
+
+async def click_regex(env, message, pattern: str):
+    """Click the button whose whole text matches the regex (names with emoji around)."""
+    env.mm.reset_history()
+    await env.client.click(message, InlineButtonTextLocator(pattern))
+    return env.mm.last_message()
 
 
 @pytest.fixture
@@ -656,16 +755,51 @@ class TestThreadsApi:
                                      headers=auth())
         assert (await response.json())["removed"] == 1
 
-        response = await client.post(f"/api/threads/users/{USER}/remove", json={}, headers=auth())
-        assert (await response.json())["status"] is None
+        response = await client.post(f"/api/threads/users/{USER}/status", json={"status": "default"},
+                                     headers=auth())
+        card = await response.json()
+        assert card["status"] is None and card["access"] == ACCESS_DENIED
+        assert card["access_label"] == "🚫 нет доступа" and "По списку" in card["default_hint"]
 
-    async def test_add_by_id(self, threads_api, service):
+    async def test_resolve_by_id_and_username(self, threads_api, service, db):
         client = threads_api.client
-        response = await client.post("/api/threads/users", json={"user_id": "abc"}, headers=auth())
+        await PrivateUserRepository(db).touch(USER, "Анна", "anna_p")
+        response = await client.get("/api/threads/resolve?ref=abc", headers=auth())
+        assert response.status == 404
+        card = await (await client.get("/api/threads/resolve?ref=%40Anna_P", headers=auth())).json()
+        assert card["user_id"] == USER and card["username"] == "anna_p"
+        # An id opens the card of someone who never wrote; nothing is changed
+        card = await (await client.get("/api/threads/resolve?ref=777", headers=auth())).json()
+        assert card["user_id"] == 777 and card["status"] is None
+        assert await service.get_user(777) is None
+
+    async def test_list_filters_and_pages(self, threads_api, service, db, config):
+        client = threads_api.client
+        config.threads_access = "all"
+        private = PrivateUserRepository(db)
+        for i in range(5):
+            await private.touch(USER + i, f"Пользователь {i}", None)
+        await service.set_user_status(USER, BLOCKED)
+
+        data = await (await client.get("/api/threads?limit=2", headers=auth())).json()
+        assert data["mode"] == "all" and data["total"] == 5 and data["next_offset"] == 2
+        assert len(data["users"]) == 2 and data["counts"]["blocked"] == 1
+        assert data["users"][0]["access_label"]
+        data = await (await client.get("/api/threads?limit=2&offset=4", headers=auth())).json()
+        assert len(data["users"]) == 1 and data["next_offset"] is None
+
+        data = await (await client.get("/api/threads?status=blocked", headers=auth())).json()
+        assert [u["user_id"] for u in data["users"]] == [USER]
+        assert data["users"][0]["access_label"] == "⛔ заблокирован"
+        data = await (await client.get("/api/threads", params={"q": "пОльзователь 3"}, headers=auth())).json()
+        assert [u["user_id"] for u in data["users"]] == [USER + 3]
+        data = await (await client.get("/api/threads", headers=auth())).json()
+        assert {u["access_label"] for u in data["users"]} >= {"✅ есть доступ (режим «Все»)"}
+
+        response = await client.get("/api/threads?status=admin", headers=auth())
         assert response.status == 400
-        response = await client.post("/api/threads/users", json={"user_id": "777"}, headers=auth())
-        assert (await response.json())["status"] == ALLOWED
-        assert await service.check_access(777) == ACCESS_OK
+        response = await client.get("/api/threads?limit=x", headers=auth())
+        assert response.status == 400
 
     async def test_admin_only(self, threads_api):
         response = await threads_api.client.get("/api/threads", headers=auth(user_id=USER))

@@ -39,10 +39,12 @@ PY_FILES = [
     "services/broadcast_service.py",
     "bot/panel/broadcast_windows.py",
     "bot/broadcast_sender.py",
+    "bot/thread_users_text.py",
 ]
 # Files where every Russian literal must go through translation
 STRICT_PY_FILES = [
     "bot/panel/windows.py",
+    "bot/thread_users_text.py",
     "bot/panel/broadcast_windows.py",
     "bot/broadcast_sender.py",
     "bot/panel/router.py",

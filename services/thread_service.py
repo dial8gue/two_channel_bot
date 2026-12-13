@@ -35,6 +35,11 @@ ACCESS_BLOCKED = "blocked"     # the admin blocked the user
 ACCESS_PENDING = "pending"     # waiting for the admin's decision
 ACCESS_DENIED = "denied"       # not in the list (no request yet)
 
+# Status choice "no own status": access follows the access mode
+STATUS_DEFAULT = "default"
+# Filters of the thread users list
+USER_FILTERS = ("all", PENDING, ALLOWED, BLOCKED)
+
 # Longest quote put into the prompt
 QUOTE_LIMIT = 1500
 # Longest message text sent to the summary model
@@ -149,7 +154,14 @@ class ThreadService:
         if not self.enabled:
             return ACCESS_DISABLED
         user = await self.users.get(user_id)
-        status = user.status if user else None
+        return self.access_for(user_id, user.status if user else None)
+
+    def access_for(self, user_id: int, status: Optional[str]) -> str:
+        """ACCESS_* constant for a known status (no DB lookup)."""
+        if self.is_admin(user_id):
+            return ACCESS_OK
+        if not self.enabled:
+            return ACCESS_DISABLED
         if status == BLOCKED:
             return ACCESS_BLOCKED
         mode = self._cfg("threads_access")
@@ -160,6 +172,11 @@ class ThreadService:
         if mode == "allowlist" and status == PENDING:
             return ACCESS_PENDING
         return ACCESS_DENIED
+
+    @property
+    def access_mode(self) -> str:
+        """threads_access: admin | allowlist | all."""
+        return self._cfg("threads_access")
 
     @property
     def accepts_requests(self) -> bool:
@@ -198,39 +215,85 @@ class ThreadService:
     async def get_user(self, user_id: int) -> Optional[ThreadUserModel]:
         return await self.users.get(user_id)
 
-    async def list_users(self) -> List[Dict]:
-        """Known users with status, threads and today's usage, pending first."""
-        users = await self.users.get_all()
-        counts = await self.threads.thread_counts()
-        day = self.today()
-        result = []
-        for user in users:
-            usage = await self.users.get_usage(user.user_id, day)
-            result.append({
-                "user_id": user.user_id,
-                "name": user.name or str(user.user_id),
-                "status": user.status,
-                "threads": counts.get(user.user_id, 0),
-                "requests_today": usage["requests"],
-                "tokens_today": usage["tokens"],
-            })
-        order = {PENDING: 0, ALLOWED: 1, BLOCKED: 2}
-        result.sort(key=lambda u: order.get(u["status"], 3))
-        return result
+    async def set_user_choice(self, user_id: int, choice: str) -> None:
+        """Status picked in the admin UI: allowed, blocked or default (no own status)."""
+        if choice == STATUS_DEFAULT:
+            await self.remove_user(user_id)
+        elif choice in (ALLOWED, BLOCKED):
+            await self.set_user_status(user_id, choice)
+        else:
+            raise ValueError(f"Unknown status: {choice}")
+
+    def _user_entry(self, row: Dict) -> Dict:
+        username = row["username"]
+        name = row["chat_name"] or row["list_name"] or (f"@{username}" if username else str(row["user_id"]))
+        last = row["last_activity"]
+        return {
+            "user_id": row["user_id"],
+            "name": name,
+            "username": username,
+            "status": row["status"],
+            "access": self.access_for(row["user_id"], row["status"]),
+            "threads": row["threads"],
+            "requests_today": row["requests_today"],
+            "tokens_today": row["tokens_today"],
+            "last_activity": last.isoformat(sep=" ", timespec="minutes") if last else None,
+        }
+
+    async def list_users(self, status: str = "all", query: str = "") -> Dict:
+        """
+        Everyone who wrote to the bot in private or has a thread status (the
+        admin excluded): waiting users first, then the most recently active.
+
+        ``status`` is one of USER_FILTERS, ``query`` matches the name, @username
+        or id (case-insensitive substring). ``counts`` has the number of users
+        per filter before the search.
+
+        One query loads all rows; the search runs here because SQLite LIKE
+        folds the case of Latin letters only.
+        """
+        rows = await self.users.directory(self.today())
+        users = [self._user_entry(row) for row in rows if not self.is_admin(row["user_id"])]
+        counts = {"all": len(users)}
+        for value in (PENDING, ALLOWED, BLOCKED):
+            counts[value] = sum(1 for u in users if u["status"] == value)
+        if status in (PENDING, ALLOWED, BLOCKED):
+            users = [u for u in users if u["status"] == status]
+        needle = (query or "").strip().lstrip("@").casefold()
+        if needle:
+            users = [
+                u for u in users
+                if needle in u["name"].casefold()
+                or needle in (u["username"] or "").casefold()
+                or needle in str(u["user_id"])
+            ]
+        return {"users": users, "counts": counts}
+
+    async def resolve_user(self, ref: str) -> Optional[int]:
+        """User id from a typed id or @username; None if not found / invalid."""
+        ref = (ref or "").strip()
+        if ref.isdigit():
+            user_id = int(ref)
+            return user_id if user_id > 0 else None
+        if ref.startswith("@") and len(ref) > 1:
+            return await self.users.find_by_username(ref[1:])
+        return None
 
     async def user_card(self, user_id: int) -> Dict:
-        user = await self.users.get(user_id)
-        usage = await self.users.get_usage(user_id, self.today())
+        rows = await self.users.directory(self.today(), user_id=user_id)
+        if rows:
+            card = self._user_entry(rows[0])
+        else:
+            # Never wrote to the bot (e.g. an id typed by the admin)
+            card = self._user_entry({
+                "user_id": user_id, "status": None, "list_name": None, "chat_name": None,
+                "username": None, "threads": 0, "requests_today": 0, "tokens_today": 0,
+                "last_activity": None,
+            })
         threads = await self.threads.list_for_user(user_id)
-        return {
-            "user_id": user_id,
-            "name": (user.name if user else None) or str(user_id),
-            "status": user.status if user else None,
-            "threads": len(threads),
-            "messages": sum(t.message_count for t in threads),
-            "requests_today": usage["requests"],
-            "tokens_today": usage["tokens"],
-        }
+        card["threads"] = len(threads)
+        card["messages"] = sum(t.message_count for t in threads)
+        return card
 
     # ------------------------------------------------------------------ #
     # Limits                                                             #

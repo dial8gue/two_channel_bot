@@ -186,6 +186,10 @@ class DatabaseConnection:
                 CREATE INDEX IF NOT EXISTS idx_thread_messages_thread
                 ON thread_messages(chat_id, thread_id, id)
             """)
+            # Topics of a user (thread users list and card)
+            await conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_threads_user ON threads(user_id)
+            """)
             # Summary of the older part of a thread; messages with id <= until_id
             # are folded into it (they stay in thread_messages for quotes)
             await conn.execute("""

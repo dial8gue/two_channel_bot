@@ -770,32 +770,125 @@ async function threadsProfileScreen() {
 }
 
 // Labels are source strings (marked with N_), translated when drawn
-const THREAD_STATUS = {
-  allowed: N_("✅ разрешён"),
-  pending: N_("⏳ ждёт решения"),
-  blocked: N_("⛔ заблокирован"),
-};
+const THREAD_FILTERS = [["all", N_("Все")], ["pending", "⏳"], ["allowed", "✅"], ["blocked", "⛔"]];
+const THREAD_CHOICES = [
+  ["allowed", N_("✅ Разрешён")],
+  ["default", N_("⚪ По умолчанию")],
+  ["blocked", N_("⛔ Заблокирован")],
+];
+const THREAD_PAGE = 50;
+const THREAD_REF = /^@\w+$|^\d+$/;
+// null: pick "pending" on the first open when there are requests
+let threadFilter = null;
+let threadQuery = "";
 
-function threadStatus(status) {
-  return status in THREAD_STATUS ? t(THREAD_STATUS[status]) : t("нет в списке");
+function threadUsersPath(offset) {
+  const params = new URLSearchParams({
+    status: threadFilter || "all", q: threadQuery.trim(), offset: String(offset), limit: String(THREAD_PAGE),
+  });
+  return "threads?" + params.toString();
+}
+
+async function openThreadRef(ref) {
+  try {
+    const card = await api("threads/resolve?ref=" + encodeURIComponent(ref));
+    go(() => threadUserScreen(card.user_id));
+  } catch (error) {
+    showError(error);
+  }
 }
 
 async function threadUsersScreen() {
-  const { stats, users } = await api("threads");
-  const input = h("input", { type: "text", inputMode: "numeric", placeholder: t("id пользователя"), autocomplete: "off" });
-  const add = h("button", { type: "button", class: "action" }, t("Разрешить"));
-  add.addEventListener("click", () => {
-    const value = input.value.trim();
-    if (!/^\d+$/.test(value)) { showError(new Error(t("Нужен числовой id пользователя."))); return; }
-    busy(add, () => api("threads/users", { user_id: value }))
-      .then((card) => { haptic("success"); toast(t("Доступ разрешён")); return go(() => threadUserScreen(card.user_id)); })
-      .catch(showError);
+  let data = await api(threadUsersPath(0));
+  if (threadFilter === null) {
+    threadFilter = data.counts.pending ? "pending" : "all";
+    if (threadFilter !== "all") data = await api(threadUsersPath(0));
+  }
+  const { stats } = data;
+
+  const search = h("input", {
+    type: "search", value: threadQuery, autocomplete: "off",
+    placeholder: t("Имя, @username или id"),
   });
-  input.addEventListener("keydown", (event) => { if (event.key === "Enter") add.click(); });
+  const filtersEl = h("div", { class: "chips" });
+  const listEl = h("div");
+  let loadId = 0;
+  let timer = null;
+
+  const load = async () => {
+    const id = ++loadId;
+    const next = await api(threadUsersPath(0));
+    if (id !== loadId) return;
+    data = next;
+    drawFilters();
+    drawList();
+  };
+
+  const drawFilters = () => filtersEl.replaceChildren(...THREAD_FILTERS.map(([value, label]) => {
+    const button = h("button", { type: "button", class: "chip" + (threadFilter === value ? " on" : "") },
+      `${t(label)} ${data.counts[value]}`);
+    button.addEventListener("click", () => {
+      if (threadFilter === value) return;
+      selectionHaptic();
+      threadFilter = value;
+      drawFilters();
+      load().catch(showError);
+    });
+    return button;
+  }));
+
+  const userCell = (user) => cell({
+    title: user.name,
+    subtitle: user.username ? `${user.access_label} · @${user.username}` : user.access_label,
+    value: user.threads,
+    chevron: true,
+    onClick: () => go(() => threadUserScreen(user.user_id)),
+  });
+
+  const drawList = () => {
+    const parts = [];
+    if (data.users.length) {
+      parts.push(section({ footer: t("Число справа — тем у пользователя.") }, ...data.users.map(userCell)));
+      if (data.next_offset !== null) {
+        parts.push(section({}, cell({
+          title: t("Показать ещё ({count})", { count: data.total - data.users.length }),
+          tone: "accent",
+          onClick: (button) => busy(button, () => api(threadUsersPath(data.next_offset)))
+            .then((page) => { data = { ...page, users: data.users.concat(page.users) }; drawList(); })
+            .catch(showError),
+        })));
+      }
+    } else {
+      const empty = threadQuery.trim() ? t("Никого не нашлось.")
+        : threadFilter === "all" ? t("Пока никто не писал боту.") : t("В этом фильтре никого нет.");
+      parts.push(h("div", { class: "empty" }, empty));
+    }
+    const ref = search.value.trim();
+    if (THREAD_REF.test(ref)) {
+      parts.push(section({}, cell({ title: t("Открыть {ref}", { ref }), tone: "accent", onClick: () => openThreadRef(ref) })));
+    }
+    listEl.replaceChildren(...parts);
+  };
+
+  search.addEventListener("input", () => {
+    threadQuery = search.value;
+    // Search in the whole list, not only in the chosen filter
+    if (threadQuery.trim() && threadFilter !== "all") { threadFilter = "all"; drawFilters(); }
+    clearTimeout(timer);
+    timer = setTimeout(() => load().catch(showError), 250);
+  });
+  search.addEventListener("keydown", (event) => {
+    const ref = search.value.trim();
+    if (event.key === "Enter" && THREAD_REF.test(ref)) openThreadRef(ref);
+  });
+  drawFilters();
+  drawList();
 
   const line = (label, value) => cell({ title: label, value });
   return [
-    head(plain(t("👤 Пользователи тредов"))),
+    head(plain(t("👤 Пользователи тредов")),
+      t("Все, кто писал боту в личку. Найди человека по имени, @username или id: " +
+        "по id можно открыть и того, кто ещё не писал.")),
     section({ header: t("Сегодня") },
       line(t("Запросов"), stats.requests_today),
       line(t("Токенов"), stats.tokens_today),
@@ -805,20 +898,9 @@ async function threadUsersScreen() {
       line(t("Пользователей"), stats.users),
       line(t("Сообщений"), stats.messages),
     ),
-    users.length
-      ? section({ header: t("Список доступа"), footer: t("Число справа — тем у пользователя.") },
-        ...users.map((user) => cell({
-          title: user.name,
-          subtitle: threadStatus(user.status),
-          value: user.threads,
-          chevron: true,
-          onClick: () => go(() => threadUserScreen(user.user_id)),
-        })))
-      : h("div", { class: "empty" }, t("Пока никто не писал боту.")),
-    section({
-      header: t("Разрешить заранее"),
-      footer: t("Пользователь получит доступ, как только напишет боту."),
-    }, h("div", { class: "cell field" }, input, add)),
+    filtersEl,
+    h("div", { class: "search" }, search),
+    listEl,
   ];
 }
 
@@ -828,35 +910,43 @@ async function threadUserScreen(userId) {
   const run = (button, path, body, message) => busy(button, () => api(base + path, body))
     .then(() => { haptic("success"); if (message) toast(message); return refresh(); })
     .catch(showError);
+  const current = card.status === "allowed" || card.status === "blocked" ? card.status
+    : card.status === null ? "default" : null;
+  const toasts = {
+    allowed: N_("Доступ разрешён"),
+    blocked: N_("Пользователь заблокирован"),
+    default: N_("Статус сброшен: доступ как у всех по умолчанию"),
+  };
+  let footer = card.default_hint;
+  if (card.status === "pending") {
+    footer += " " + t("Запрос ждёт решения: «По умолчанию» отклонит его, пользователь сможет запросить снова.");
+  }
+  const meta = [`ID ${card.user_id}`];
+  if (card.username) meta.unshift("@" + card.username);
+
+  const usage = [
+    cell({ title: t("Тем"), value: card.threads }),
+    cell({ title: t("Сообщений"), value: card.messages }),
+    cell({ title: t("Запросов сегодня"), value: card.requests_today }),
+    cell({ title: t("Токенов сегодня"), value: card.tokens_today }),
+  ];
+  if (card.last_activity) usage.push(cell({ title: t("Последняя активность"), value: card.last_activity }));
 
   const nodes = [
-    head(card.name, `ID ${card.user_id} · ${threadStatus(card.status)}`),
-    section({ header: t("Доступ") }, ...[["allowed", N_("✅ Разрешить")], ["blocked", N_("⛔ Заблокировать")]]
-      .map(([status, label]) => cell({
-        title: t(label),
-        check: card.status === status,
-        onClick: card.status === status ? null : (button) => {
-          selectionHaptic();
-          run(button, "status", { status }, status === "allowed" ? t("Доступ разрешён") : t("Пользователь заблокирован"));
-        },
-      }))),
-    section({ header: t("Использование") },
-      cell({ title: t("Тем"), value: card.threads }),
-      cell({ title: t("Сообщений"), value: card.messages }),
-      cell({ title: t("Запросов сегодня"), value: card.requests_today }),
-      cell({ title: t("Токенов сегодня"), value: card.tokens_today }),
-    ),
+    head(card.name, meta.join(" · ")),
+    section({ header: t("Доступ") }, cell({ title: card.access_label, wrap: true })),
+    section({ header: t("Статус"), footer }, ...THREAD_CHOICES.map(([status, label]) => cell({
+      title: t(label),
+      check: current === status,
+      onClick: current === status ? null : (button) => {
+        selectionHaptic();
+        run(button, "status", { status }, t(toasts[status]));
+      },
+    }))),
+    section({ header: t("Использование") }, ...usage),
   ];
-  const actions = [];
-  if (card.status) {
-    actions.push(cell({
-      ...iconTitle(t("➖ Убрать из списка")),
-      tone: "accent",
-      onClick: (button) => run(button, "remove", {}, t("Пользователь убран из списка")),
-    }));
-  }
   if (card.threads) {
-    actions.push(cell({
+    nodes.push(section({}, cell({
       ...iconTitle(t("🗑️ Забыть треды")),
       tone: "destructive",
       onClick: async (button) => {
@@ -864,9 +954,8 @@ async function threadUserScreen(userId) {
         if (!(await confirmAction(question, t("Забыть")))) return;
         run(button, "forget", { confirm: true }, t("История тем удалена"));
       },
-    }));
+    })));
   }
-  if (actions.length) nodes.push(section({}, ...actions));
   return nodes;
 }
 

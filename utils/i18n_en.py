@@ -655,34 +655,14 @@ EN = {
         "Today: {requests} requests, {tokens} tokens\n"
         "List: {allowed} allowed, {pending} waiting, {blocked} blocked",
     "👤 Пользователи тредов": "👤 Thread users",
-    "👤 <b>Пользователи тредов</b> ({count})\n"
-    "Доступ: {mode}\n\n"
-    "✅ — разрешён, ⏳ — ждёт решения, ⛔ — заблокирован. Число — тем у пользователя.\n"
-    "Чтобы разрешить доступ заранее, пришли id пользователя.":
-        "👤 <b>Thread users</b> ({count})\n"
-        "Access: {mode}\n\n"
-        "✅ allowed, ⏳ waiting for a decision, ⛔ blocked. The number is the user's topics.\n"
-        "To allow someone in advance, send their user id.",
     "Пока никто не писал боту.": "Nobody has written to the bot yet.",
-    "Нужен числовой id пользователя.": "A numeric user id is needed.",
     "Доступ разрешён": "Access allowed",
     "Пользователь заблокирован": "User blocked",
-    "Пользователь убран из списка": "User removed from the list",
-    "ID: <code>{user_id}</code>\n"
-    "Статус: {status}\n"
-    "Тем: {threads} · сообщений: {messages}\n"
-    "Сегодня: запросов {requests}, токенов {tokens}":
-        "ID: <code>{user_id}</code>\n"
-        "Status: {status}\n"
-        "Topics: {threads} · messages: {messages}\n"
-        "Today: {requests} requests, {tokens} tokens",
     "✅ разрешён": "✅ allowed",
     "⛔ заблокирован": "⛔ blocked",
     "⏳ ждёт решения": "⏳ waiting for a decision",
-    "нет в списке": "not in the list",
     "✅ Разрешить": "✅ Allow",
     "⛔ Заблокировать": "⛔ Block",
-    "➖ Убрать из списка": "➖ Remove from the list",
     "🗑️ Забыть треды": "🗑️ Forget threads",
     "🗑️ <b>Забыть треды {name}?</b>\n\n"
     "Бот удалит из базы историю всех тем пользователя ({count}). "
@@ -696,17 +676,12 @@ EN = {
     "История тем удалена": "Topic history deleted",
     "Удалить из базы историю всех тем {name}? Сами темы в Telegram останутся.":
         "Delete the history of all topics of {name} from the database? The topics stay in Telegram.",
-    "id пользователя": "user id",
-    "Разрешить": "Allow",
-    "Разрешить заранее": "Allow in advance",
-    "Пользователь получит доступ, как только напишет боту.": "The user gets access as soon as they write to the bot.",
     "Сегодня": "Today",
     "Всего": "Total",
     "Запросов": "Requests",
     "Токенов": "Tokens",
     "Тем": "Topics",
     "Пользователей": "Users",
-    "Список доступа": "Access list",
     "Число справа — тем у пользователя.": "The number on the right is the user's topics.",
     "Использование": "Usage",
     "Запросов сегодня": "Requests today",
@@ -978,4 +953,29 @@ EN = {
     'Не чаще одной статьи за столько секунд на всю группу: и /wiki, и кнопка «Ещё». Действует на всех, включая админа. 0 — без паузы.': 'At most one article per this many seconds for the whole group: both /wiki and the “More” button. Applies to everyone, the admin included. 0 — no pause.',
     'Пауза между статьями для одного пользователя в Guest Mode. Заменяет общий антиспам Guest Mode: статьи не расходуют лимит вопросов к модели. На админа не действует. 0 — без паузы.': 'Pause between articles for one user in Guest Mode. Replaces the general Guest Mode anti-spam: articles do not use up the limit of questions to the model. Does not apply to the admin. 0 — no pause.',
     'Пауза между статьями для одного пользователя в личке. На админа не действует. 0 — без паузы.': 'Pause between articles for one user in private chats. Does not apply to the admin. 0 — no pause.',
+    '<b>Статус</b>': '<b>Status</b>',
+    'ID: <code>{user_id}</code>\nДоступ: {access}\nТем: {threads} · сообщений: {messages}\nСегодня: запросов {requests}, токенов {tokens}': 'ID: <code>{user_id}</code>\nAccess: {access}\nTopics: {threads} · messages: {messages}\nToday: requests {requests}, tokens {tokens}',
+    'В этом фильтре никого нет.': 'Nobody in this filter.',
+    'Все · {count}': 'All · {count}',
+    'Все, кто писал боту в личку. Найди человека по имени, @username или id: по id можно открыть и того, кто ещё не писал.': 'Everyone who wrote to the bot in private. Find a person by name, @username or id: an id also opens someone who has not written yet.',
+    'Запрос ждёт решения: «По умолчанию» отклонит его, пользователь сможет запросить снова.': 'The request is waiting for a decision: “Default” rejects it, the user can ask again.',
+    'Некорректный параметр запроса': 'Invalid query parameter',
+    'Показать ещё ({count})': 'Show more ({count})',
+    'Пользователь не найден': 'User not found',
+    'Последняя активность': 'Last activity',
+    'Последняя активность: {date}': 'Last activity: {date}',
+    'Режим «Все»: по умолчанию доступ есть у всех. «Разрешён» сохранит доступ, если переключить режим на «По списку».': 'Mode “Everyone”: by default everyone has access. “Allowed” keeps the access if the mode is switched to “By list”.',
+    'Режим «По списку»: по умолчанию доступа нет, пользователь может его запросить.': 'Mode “By list”: no access by default, the user can request it.',
+    'Режим «По списку»: по умолчанию доступа нет.': 'Mode “By list”: no access by default.',
+    'Режим «Только админ»: доступ есть только у админа, статусы начнут действовать после смены режима.': 'Mode “Admin only”: only the admin has access, statuses take effect after the mode is changed.',
+    'Статус сброшен: доступ как у всех по умолчанию': "Status reset: access as everyone's by default",
+    '⚪ По умолчанию': '⚪ Default',
+    '⛔ Заблокирован': '⛔ Blocked',
+    '✅ Разрешён': '✅ Allowed',
+    '✅ есть доступ (режим «Все»)': '✅ has access (mode “Everyone”)',
+    '👤 <b>Пользователи тредов</b> ({count})\nДоступ: {mode}\n\nПришли имя или @username, чтобы найти человека, или id, чтобы открыть его карточку.\n✅ разрешён, ⏳ ждёт решения, ⛔ заблокирован, ⚪ по умолчанию. Число — тем у пользователя.': "👤 <b>Thread users</b> ({count})\nAccess: {mode}\n\nSend a name or @username to find a person, or an id to open their card.\n✅ allowed, ⏳ waiting for a decision, ⛔ blocked, ⚪ default. The number is the user's topics.",
+    '🔎 Поиск «{query}»: найдено {count}': '🔎 Search “{query}”: found {count}',
+    '🔕 треды выключены': '🔕 threads are off',
+    '🚫 нет доступа': '🚫 no access',
+    '🚫 нет доступа (режим «Только админ»)': '🚫 no access (mode “Admin only”)',
 }

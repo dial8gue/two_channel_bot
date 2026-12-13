@@ -192,12 +192,6 @@ class ThreadRepository:
         messages = await cursor.fetchone()
         return {"threads": row["threads"], "users": row["users"], "messages": messages["messages"]}
 
-    async def thread_counts(self) -> Dict[int, int]:
-        """{user_id: number of threads}."""
-        conn = await self.db_connection.get_connection()
-        cursor = await conn.execute("SELECT user_id, COUNT(*) AS n FROM threads GROUP BY user_id")
-        return {row["user_id"]: row["n"] for row in await cursor.fetchall()}
-
     # ------------------------------------------------------------------ #
     # Messages                                                           #
     # ------------------------------------------------------------------ #
@@ -390,6 +384,68 @@ class ThreadUserRepository:
 
     async def delete(self, user_id: int) -> None:
         await self._execute("DELETE FROM thread_users WHERE user_id = ?", (user_id,))
+
+    async def directory(self, day: str, user_id: Optional[int] = None) -> List[Dict]:
+        """
+        Everyone known to threads in one query: users with a status, owners of
+        topics and everyone who wrote to the bot in a private chat (private_users).
+
+        Rows carry the status, both known names, the number of topics, the usage
+        of ``day`` and the last activity; waiting users first, then the most
+        recently active. ``user_id`` limits the result to one user.
+        """
+        where = "WHERE k.user_id = ?" if user_id is not None else ""
+        params = (day, user_id) if user_id is not None else (day,)
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            f"""
+            WITH known AS (
+                SELECT user_id FROM thread_users
+                UNION SELECT user_id FROM threads
+                UNION SELECT user_id FROM private_users
+            ),
+            owned AS (
+                SELECT user_id, COUNT(*) AS threads, MAX(last_activity_at) AS last_thread
+                FROM threads GROUP BY user_id
+            )
+            SELECT k.user_id, u.status, u.name AS list_name, p.name AS chat_name, p.username,
+                   COALESCE(o.threads, 0) AS threads,
+                   COALESCE(g.requests, 0) AS requests_today,
+                   COALESCE(g.tokens, 0) AS tokens_today,
+                   NULLIF(MAX(COALESCE(o.last_thread, ''), COALESCE(p.last_seen, ''),
+                              COALESCE(u.updated_at, '')), '') AS last_activity
+            FROM known k
+            LEFT JOIN thread_users u ON u.user_id = k.user_id
+            LEFT JOIN private_users p ON p.user_id = k.user_id
+            LEFT JOIN owned o ON o.user_id = k.user_id
+            LEFT JOIN thread_usage g ON g.user_id = k.user_id AND g.day = ?
+            {where}
+            ORDER BY CASE WHEN u.status = 'pending' THEN 0 ELSE 1 END,
+                     last_activity IS NULL, last_activity DESC, k.user_id
+            """,
+            params,
+        )
+        return [
+            {
+                "user_id": row["user_id"], "status": row["status"],
+                "list_name": row["list_name"], "chat_name": row["chat_name"],
+                "username": row["username"], "threads": row["threads"],
+                "requests_today": row["requests_today"], "tokens_today": row["tokens_today"],
+                "last_activity": _dt(row["last_activity"]),
+            }
+            for row in await cursor.fetchall()
+        ]
+
+    async def find_by_username(self, username: str) -> Optional[int]:
+        """Id of the private chat user with this @username (case-insensitive)."""
+        conn = await self.db_connection.get_connection()
+        cursor = await conn.execute(
+            "SELECT user_id FROM private_users WHERE lower(username) = lower(?) "
+            "ORDER BY last_seen DESC LIMIT 1",
+            (username,),
+        )
+        row = await cursor.fetchone()
+        return row["user_id"] if row else None
 
     async def get_usage(self, user_id: int, day: str) -> Dict[str, int]:
         conn = await self.db_connection.get_connection()
