@@ -5,7 +5,7 @@ const view = document.getElementById("view");
 const toastEl = document.getElementById("toast");
 
 const PERSONA_KEY = "persona";
-const PERSONA_MAX = 2000;
+const PERSONA_MAX = 3600;
 const PERIODS = [1, 3, 6, 12, 24];
 const UI_LANGUAGE_KEY = "ui_language";
 // Chat ids of the threads and Guest Mode profiles in the group settings API

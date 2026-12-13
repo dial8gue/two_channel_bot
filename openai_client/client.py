@@ -282,7 +282,7 @@ class OpenAIClient:
     # Temperature and persona                                            #
     # ------------------------------------------------------------------ #
 
-    MAX_PERSONA_LENGTH = 2000
+    MAX_PERSONA_LENGTH = 3600
 
     @staticmethod
     def _validate_temperature(value, name: str = "temperature") -> float:

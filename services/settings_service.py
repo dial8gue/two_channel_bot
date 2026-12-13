@@ -39,7 +39,7 @@ AUTO_VALUE = summary_defaults.AUTO
 _AUTO_WORDS = {"0", "auto", "авто", "default"}
 
 MAX_STR_LENGTH = 200
-MAX_PERSONA_LENGTH = 2000
+MAX_PERSONA_LENGTH = 3600
 
 
 @dataclass
