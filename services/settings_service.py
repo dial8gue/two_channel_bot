@@ -432,11 +432,28 @@ SETTINGS: List[SettingSpec] = [
     ),
     # --- Persona ---
     SettingSpec(
-        key="persona", label="Персона", section="persona", kind=KIND_TEXT,
+        key="persona", label="Основная", section="persona", kind=KIND_TEXT,
         getter=lambda t: t.openai_client.get_persona(),
         setter=lambda t, v: t.openai_client.set_persona(v),
-        help="Характер и стиль бота. Формат и длина ответов не меняются.",
+        help="Характер и стиль бота в ответах на вопросы и в тредах. "
+             "Формат и длина ответов не меняются.",
         per_group=True, per_thread=True, per_guest=True,
+    ),
+    SettingSpec(
+        key="analysis_persona", label="Для анализа", section="persona", kind=KIND_TEXT,
+        getter=lambda t: t.openai_client.get_analysis_persona(),
+        setter=lambda t, v: t.openai_client.set_analysis_persona(v),
+        help="Характер и стиль сводок /analyze. Структура сводки не меняется.",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="simple_persona", label="Для общих вопросов", section="persona", kind=KIND_TEXT,
+        getter=lambda t: t.openai_client.get_simple_persona(),
+        setter=lambda t, v: t.openai_client.set_simple_persona(v),
+        help="Ответы на вопросы без контекста чата: общие вопросы в группах, "
+             "личка и Guest Mode. Пусто — как основная персона.",
+        empty_label="как основная",
+        per_group=True,
     ),
     # --- New groups ---
     SettingSpec(
@@ -873,6 +890,8 @@ def display_value(spec: SettingSpec, value: Any, lang: str = LANG_RU) -> str:
     if kind == KIND_FLOAT:
         return _format_number(float(value))
     if kind == KIND_TEXT:
+        if spec.empty_label and not value:
+            return tr(spec.empty_label, lang)
         return tr("{count} симв.", lang, count=len(value or ""))
     if kind == KIND_CHOICE:
         labels = dict(spec.choices)

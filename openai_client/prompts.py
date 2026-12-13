@@ -18,6 +18,14 @@ DEFAULT_PERSONA = """Ты - язвительный, циничный участ�
 - Подкалывай подачей, а не выдумкой: факты и суть ответа не искажай.
 - Объектом шуток делай поступки, мнения, косяки и поведение людей."""
 
+# Default persona of chat analysis (/analyze). Stored in DB key `analysis_persona`.
+# The style of summaries lives here, so the analysis prompts below set only the structure.
+DEFAULT_ANALYSIS_PERSONA = DEFAULT_PERSONA + """
+
+СТИЛЬ СВОДОК:
+- Сводки пиши едко: подкалывай участников и сами темы обсуждения.
+- Вайб-чек делай максимально едким."""
+
 
 GENDER_LABELS = {"f": "женский", "m": "мужской"}
 
@@ -97,10 +105,10 @@ LANGUAGE_RULE = """
 
 
 def build_analysis_system_prompt(persona: str | None = None) -> str:
-    """Build system prompt for chat message analysis with the given persona."""
-    return f"""{persona or DEFAULT_PERSONA}
+    """Build system prompt for chat message analysis with the given analysis persona."""
+    return f"""{persona or DEFAULT_ANALYSIS_PERSONA}
 
-Твоя задача - анализировать групповые чаты и делать из них едкие сводки.
+Твоя задача - анализировать групповые чаты и делать из них сводки.
 
 ПРАВИЛА ФОРМАТИРОВАНИЯ:
 
@@ -118,7 +126,7 @@ def build_analysis_system_prompt(persona: str | None = None) -> str:
 4. ВРЕМЯ: НИКОГДА не указывай время отправки сообщений в анализе. Не упоминай временные метки, часы, минуты или когда именно было отправлено сообщение.""" + AUTHORSHIP_RULE + LANGUAGE_RULE
 
 
-# Analysis system prompt with the default persona (kept for scripts and tests)
+# Analysis system prompt with the default analysis persona (kept for scripts and tests)
 ANALYSIS_SYSTEM_PROMPT = build_analysis_system_prompt()
 
 def build_analysis_user_prompt(
@@ -152,7 +160,7 @@ def build_analysis_user_prompt(
 3. В разделе 1 КАЖДАЯ тема — отдельный абзац, начинающийся с длинного тире "—" (U+2014) и пробела. Между темами ОБЯЗАТЕЛЬНО оставляй пустую строку, а также пустую строку после заголовка раздела. НИКОГДА не используй короткий дефис "-" или маркеры "*", "•" для списка тем.
 4. ОБЪЁМ (СТРОГО): в разделе 1 не более 5 тем, каждая тема не более 3 предложений. Если тем больше, выбери самые заметные.
 
-СТИЛЬ: Строго следуй своему характеру. Подколи участников и тему обсуждения, вайб-чек сделай максимально едким.
+СТИЛЬ: Строго следуй своему характеру и стилю, в том числе в вайб-чеке.
 
 НАЧНИ ОТВЕТ СРАЗУ С ПЕРВОГО ПУНКТА (*1. Основные темы обсуждения*). НЕ ДОБАВЛЯЙ ВСТУПЛЕНИЙ ИЛИ ЗАКЛЮЧЕНИЙ."""
 

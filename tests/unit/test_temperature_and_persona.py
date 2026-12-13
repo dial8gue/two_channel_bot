@@ -10,8 +10,10 @@ from config.settings import Config
 from database.models import MessageModel
 from openai_client.client import OpenAIClient
 from openai_client.prompts import (
+    DEFAULT_ANALYSIS_PERSONA,
     DEFAULT_PERSONA,
     build_analysis_system_prompt,
+    build_analysis_user_prompt,
     build_question_with_context_system_prompt,
     build_simple_question_system_prompt,
 )
@@ -60,6 +62,14 @@ class TestPrompts:
             prompt = builder("Ты - добрый пират")
             assert "Ты - добрый пират" in prompt
             assert DEFAULT_PERSONA not in prompt
+
+    def test_summary_style_lives_in_the_analysis_persona(self):
+        assert DEFAULT_ANALYSIS_PERSONA.startswith(DEFAULT_PERSONA)
+        assert "едк" in DEFAULT_ANALYSIS_PERSONA[len(DEFAULT_PERSONA):]
+        prompt = build_analysis_system_prompt("Ты - вежливый летописец")
+        user_prompt = build_analysis_user_prompt("[10:00] u: привет")
+        assert "едк" not in prompt.lower() and "едк" not in user_prompt.lower()
+        assert "подкол" not in user_prompt.lower()
 
     def test_default_persona_asks_for_jokes_and_dark_humor(self):
         text = DEFAULT_PERSONA.lower()
@@ -129,12 +139,32 @@ class TestPersonaClient:
         assert client.get_persona() == DEFAULT_PERSONA
         assert client.is_default_persona()
 
-    async def test_persona_in_analysis_system_prompt(self):
+    async def test_analysis_uses_its_own_persona(self):
         client = _make_client(persona="Ты - ворчливый дед")
         await client.analyze_messages([_message()])
         system = _call_kwargs(client)["messages"][0]["content"]
-        assert "Ты - ворчливый дед" in system
-        assert DEFAULT_PERSONA not in system
+        assert DEFAULT_ANALYSIS_PERSONA in system
+        assert "Ты - ворчливый дед" not in system
+
+        client.set_analysis_persona("Ты - летописец")
+        await client.analyze_messages([_message()])
+        system = _call_kwargs(client)["messages"][0]["content"]
+        assert "Ты - летописец" in system and DEFAULT_PERSONA not in system
+        client.set_analysis_persona("")
+        assert client.get_analysis_persona() == DEFAULT_ANALYSIS_PERSONA
+
+    async def test_simple_persona_falls_back_to_main(self):
+        client = _make_client(persona="Ты - поэт")
+        await client.answer_question_simple("привет")
+        assert "Ты - поэт" in _call_kwargs(client)["messages"][0]["content"]
+        client.set_simple_persona("Ты - справочник")
+        await client.answer_question_simple("привет")
+        system = _call_kwargs(client)["messages"][0]["content"]
+        assert "Ты - справочник" in system and "Ты - поэт" not in system
+        # Questions with chat context keep the main persona
+        await client.answer_question("что тут?", [_message()])
+        system = _call_kwargs(client)["messages"][0]["content"]
+        assert "Ты - поэт" in system and "Ты - справочник" not in system
 
     async def test_live_persona_change_in_simple_question(self):
         client = _make_client()

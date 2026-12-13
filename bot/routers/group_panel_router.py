@@ -257,8 +257,9 @@ async def build_setting_card(
         if len(value) > TEXT_PREVIEW_LIMIT:
             value = value[:TEXT_PREVIEW_LIMIT] + "…"
         status = tr("своя для группы", lang) if info["overridden"] else tr("как в глобальных", lang)
-        text += tr("Сейчас ({status}, {size}):", lang, status=status, size=info["display"])
-        text += f"\n<blockquote expandable>{_esc(value)}</blockquote>"
+        text += tr("Сейчас ({status}, {size}):", lang, status=status, size=_esc(info["display"]))
+        if value:
+            text += f"\n<blockquote expandable>{_esc(value)}</blockquote>"
     else:
         text += tr("Сейчас: <code>{value}</code>", lang, value=_esc(info["display"]))
         if info["overridden"]:

@@ -113,8 +113,6 @@ EN = {
     # ------------------------------------------------------------------ #
     # Panel: persona                                                     #
     # ------------------------------------------------------------------ #
-    "🎭 <b>Персона</b>": "🎭 <b>Persona</b>",
-    "🎭 <b>Персона · {title}</b>": "🎭 <b>Persona · {title}</b>",
     "({status}, {count} симв.)": "({status}, {count} chars)",
     "↩️ Стандартная персона": "↩️ Default persona",
     "↩️ Возвращена стандартная персона": "↩️ The default persona is back",
@@ -385,9 +383,17 @@ EN = {
         "Guest Mode must also be enabled in @BotFather, otherwise Telegram "
         "does not send guest requests.",
     "Пауза между гостевыми ответами одному пользователю.": "Pause between guest answers to one user.",
-    "Персона": "Persona",
-    "Характер и стиль бота. Формат и длина ответов не меняются.":
-        "The bot's character and style. Answer format and length stay the same.",
+    "Основная": "Main",
+    "Характер и стиль бота в ответах на вопросы и в тредах. Формат и длина ответов не меняются.":
+        "The bot's character and style in answers and threads. Answer format and length stay the same.",
+    "Для анализа": "For analysis",
+    "Характер и стиль сводок /analyze. Структура сводки не меняется.":
+        "Character and style of /analyze summaries. The summary structure stays the same.",
+    "Для общих вопросов": "For general questions",
+    "Ответы на вопросы без контекста чата: общие вопросы в группах, личка и Guest Mode. "
+    "Пусто — как основная персона.":
+        "Answers to questions without chat context: general questions in groups, the private "
+        "chat and Guest Mode. Empty = the main persona.",
     "Сбор сообщений": "Message collection",
     "Сохранять ли новые сообщения групп в базу.": "Whether to save new group messages to the database.",
     "Хранение": "Retention",

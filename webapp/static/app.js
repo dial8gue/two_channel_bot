@@ -619,6 +619,7 @@ function personaStatus(info) {
   if (info.scope === "group") return info.overridden ? t("своя для группы") : t("как в глобальных");
   if (info.scope === "threads") return info.overridden ? t("своя для тредов") : t("как в глобальных");
   if (info.scope === "guest") return info.overridden ? t("своя для Guest Mode") : t("как в глобальных");
+  if (!info.value) return info.display;
   return info.overridden ? t("своя") : t("стандартная");
 }
 
@@ -639,7 +640,7 @@ function personaScreen(info, chatId) {
   textarea.addEventListener("input", update);
 
   const nodes = [
-    head(plain(t("🎭 Персона")), personaStatus(info)),
+    head(info.key === PERSONA_KEY ? plain(t("🎭 Персона")) : info.label, personaStatus(info)),
     section({ footer: h("div", { class: "footer-row" }, h("span", {}, info.help), counter) }, textarea),
   ];
   if (info.overridden) {
@@ -651,7 +652,7 @@ function personaScreen(info, chatId) {
           : isGuest ? t("Вернуть Guest Mode глобальную персону?")
           : isGroup ? t("Вернуть группе глобальную персону?") : t("Вернуть стандартную персону?");
         if (!(await confirmAction(question, t("Вернуть")))) return;
-        busy(button, () => resetSetting(PERSONA_KEY, chatId).then(refresh)).catch(showError);
+        busy(button, () => resetSetting(info.key, chatId).then(refresh)).catch(showError);
       },
     })));
   }
@@ -661,7 +662,7 @@ function personaScreen(info, chatId) {
       mainButton.set(isThreads ? t("Сохранить персону тредов")
         : isGuest ? t("Сохранить персону Guest Mode")
         : isGroup ? t("Сохранить персону группы") : t("Сохранить персону"),
-        () => saveSetting(PERSONA_KEY, textarea.value, chatId).then(refresh), false);
+        () => saveSetting(info.key, textarea.value, chatId).then(refresh), false);
       update();
     },
   };

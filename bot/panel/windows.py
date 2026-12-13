@@ -207,14 +207,33 @@ async def on_plugin_selected(callback: CallbackQuery, widget, manager: DialogMan
     await manager.switch_to(Panel.section)
 
 
-async def on_section_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
-    # The main menu always edits global settings
-    manager.dialog_data.pop(SCOPE_KEY, None)
-    manager.dialog_data["section"] = item_id
-    if item_id == PERSONA_KEY:
+def _single_text_key(chat_id: Optional[int], section_id: str) -> Optional[str]:
+    """Key of the only setting of a section when it is a text (persona), else None."""
+    specs = scope_specs(chat_id, section_id)
+    if len(specs) == 1 and specs[0].kind == KIND_TEXT:
+        return specs[0].key
+    return None
+
+
+def _is_text_key(key: str) -> bool:
+    return get_spec(key).kind == KIND_TEXT
+
+
+async def _open_section(manager: DialogManager, section_id: str) -> None:
+    """Section list, or the text editor right away when it is the only setting."""
+    manager.dialog_data["section"] = section_id
+    key = _single_text_key(_scope(manager), section_id)
+    if key:
+        manager.dialog_data["key"] = key
         await manager.switch_to(Panel.persona)
         return
     await manager.switch_to(Panel.section)
+
+
+async def on_section_selected(callback: CallbackQuery, widget, manager: DialogManager, item_id: str):
+    # The main menu always edits global settings
+    manager.dialog_data.pop(SCOPE_KEY, None)
+    await _open_section(manager, item_id)
 
 
 async def on_close(callback: CallbackQuery, button: Button, manager: DialogManager):
@@ -334,7 +353,7 @@ async def on_setting_selected(callback: CallbackQuery, widget, manager: DialogMa
         )
         return
     manager.dialog_data["key"] = spec.key
-    await manager.switch_to(Panel.setting)
+    await manager.switch_to(Panel.persona if spec.kind == KIND_TEXT else Panel.setting)
 
 
 # ---------------------------------------------------------------------- #
@@ -427,7 +446,7 @@ async def on_reset(callback: CallbackQuery, button: Button, manager: DialogManag
 
 
 async def on_setting_back(callback: CallbackQuery, button: Button, manager: DialogManager):
-    if _current_key(manager) == PERSONA_KEY:
+    if _is_text_key(_current_key(manager)):
         await manager.switch_to(Panel.persona)
     else:
         await manager.switch_to(Panel.section)
@@ -493,7 +512,7 @@ async def on_setting_input(message: Message, widget: MessageInput, manager: Dial
         return
     manager.dialog_data.pop("error", None)
     _set_flash(manager, _ok(_t(manager, "Сохранено")))
-    if key == PERSONA_KEY:
+    if _is_text_key(key):
         await manager.switch_to(Panel.persona, show_mode=ShowMode.EDIT)
     else:
         await manager.switch_to(Panel.setting, show_mode=ShowMode.EDIT)
@@ -501,7 +520,7 @@ async def on_setting_input(message: Message, widget: MessageInput, manager: Dial
 
 async def on_input_cancel(callback: CallbackQuery, button: Button, manager: DialogManager):
     manager.dialog_data.pop("error", None)
-    if _current_key(manager) == PERSONA_KEY:
+    if _is_text_key(_current_key(manager)):
         await manager.switch_to(Panel.persona)
     else:
         await manager.switch_to(Panel.setting)
@@ -511,45 +530,67 @@ async def on_input_cancel(callback: CallbackQuery, button: Button, manager: Dial
 # Persona                                                                #
 # ---------------------------------------------------------------------- #
 
+def _persona_key(manager: DialogManager) -> str:
+    """Text setting shown in the persona window (main persona by default)."""
+    key = _current_key(manager)
+    return key if _is_text_key(key) else PERSONA_KEY
+
+
+def _persona_has_list(manager: DialogManager) -> bool:
+    """Whether the persona window was opened from a section list (several personas)."""
+    section_id = get_spec(_persona_key(manager)).section
+    return _single_text_key(_scope(manager), section_id) is None
+
+
 async def persona_getter(dialog_manager: DialogManager, settings_service, **_):
     lang = panel_lang(dialog_manager)
     chat_id = _scope(dialog_manager)
-    persona = settings_service.get(PERSONA_KEY, chat_id)
-    custom = settings_service.is_overridden(PERSONA_KEY, chat_id)
+    key = _persona_key(dialog_manager)
+    spec = get_spec(key)
+    persona = settings_service.get(key, chat_id)
+    custom = settings_service.is_overridden(key, chat_id)
+    label = esc(tr(spec.label, lang))
     if chat_id is None:
-        header = tr("🎭 <b>Персона</b>", lang)
+        header = f"🎭 <b>{label}</b>"
         status = tr("своя", lang) if custom else tr("стандартная", lang)
     else:
         group_title = await _scope_title(dialog_manager, chat_id)
-        header = tr("🎭 <b>Персона · {title}</b>", lang, title=esc(group_title))
+        header = f"🎭 <b>{label} · {esc(group_title)}</b>"
         own = (tr("своя для тредов", lang) if chat_id == THREADS_SCOPE
                else tr("своя для Guest Mode", lang) if chat_id == GUEST_SCOPE
                else tr("своя для группы", lang))
         status = own if custom else tr("как в глобальных", lang)
-    text = (
-        f"{header} "
-        + tr("({status}, {count} симв.)", lang, status=status, count=len(persona))
-        + f"\n{esc(tr(get_spec(PERSONA_KEY).help, lang))}\n"
-        f"<blockquote expandable>{esc(persona)}</blockquote>"
-        f"{_pop_flash(dialog_manager)}"
-    )
+    if persona:
+        body = (tr("({status}, {count} симв.)", lang, status=status, count=len(persona))
+                + f"\n{esc(tr(spec.help, lang))}\n"
+                f"<blockquote expandable>{esc(persona)}</blockquote>")
+    else:
+        # Empty value of an optional persona: another persona is used instead
+        body = (f"({esc(settings_service.display(key, chat_id, lang=lang))})"
+                f"\n{esc(tr(spec.help, lang))}")
+    if _persona_has_list(dialog_manager):
+        back_text = tr("⬅️ Назад", lang)
+    else:
+        back_text = _scope_back_text(dialog_manager, chat_id)
     return {
-        "text": text,
+        "text": f"{header} {body}{_pop_flash(dialog_manager)}",
         "can_reset": custom,
         "reset_text": tr("↩️ Стандартная персона", lang) if chat_id is None else tr("↩️ Как в глобальных", lang),
-        "back_text": _scope_back_text(dialog_manager, chat_id),
+        "back_text": back_text,
     }
 
 
 async def on_persona_back(callback: CallbackQuery, button: Button, manager: DialogManager):
-    if _scope(manager) is None:
+    if _persona_has_list(manager):
+        await manager.switch_to(Panel.section)
+    elif _scope(manager) is None:
         await manager.switch_to(Panel.main)
     else:
         await manager.switch_to(Panel.group_settings)
 
 
 async def on_persona_edit(callback: CallbackQuery, button: Button, manager: DialogManager):
-    manager.dialog_data["key"] = PERSONA_KEY
+    manager.dialog_data["key"] = _persona_key(manager)
     manager.dialog_data.pop("error", None)
     await manager.switch_to(Panel.input)
 
@@ -557,7 +598,7 @@ async def on_persona_edit(callback: CallbackQuery, button: Button, manager: Dial
 async def on_persona_reset(callback: CallbackQuery, button: Button, manager: DialogManager):
     chat_id = _scope(manager)
     try:
-        await _data(manager, "settings_service").reset(PERSONA_KEY, chat_id=chat_id)
+        await _data(manager, "settings_service").reset(_persona_key(manager), chat_id=chat_id)
         if chat_id is None:
             flash = _t(manager, "↩️ Возвращена стандартная персона")
         elif chat_id == THREADS_SCOPE:
@@ -789,11 +830,7 @@ async def group_settings_getter(dialog_manager: DialogManager, settings_service,
 
 async def on_group_section_selected(callback: CallbackQuery, widget, manager: DialogManager,
                                     item_id: str):
-    if item_id == PERSONA_KEY:
-        await manager.switch_to(Panel.persona)
-        return
-    manager.dialog_data["section"] = item_id
-    await manager.switch_to(Panel.section)
+    await _open_section(manager, item_id)
 
 
 async def on_group_settings_back(callback: CallbackQuery, button: Button, manager: DialogManager):

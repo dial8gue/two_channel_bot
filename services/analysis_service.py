@@ -563,7 +563,8 @@ class AnalysisService:
 
     
     # Group settings that change the analysis result: part of the cache key
-    ANALYSIS_SETTING_KEYS = ("openai_model", "max_tokens", "temperature", "reasoning_effort", "persona")
+    ANALYSIS_SETTING_KEYS = ("openai_model", "max_tokens", "temperature", "reasoning_effort",
+                             "analysis_persona")
 
     def _generate_cache_key(
         self,

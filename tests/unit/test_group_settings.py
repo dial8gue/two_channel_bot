@@ -12,7 +12,7 @@ from database.connection import DatabaseConnection
 from database.models import MessageModel
 from database.repository import GroupSettingsRepository
 from openai_client.client import OpenAIClient
-from openai_client.prompts import DEFAULT_PERSONA
+from openai_client.prompts import DEFAULT_ANALYSIS_PERSONA, DEFAULT_PERSONA
 from plugins import PLUGINS
 from services.analysis_service import AnalysisService
 from services.chat_summary_service import CHAT_SUMMARY_KEYS
@@ -92,7 +92,8 @@ class TestRegistry:
         ids = [section.id for section in group_sections()]
         assert ids == ["models", "connection", "analysis", "ask", "chat_memory", "vision", "web",
                        "persona", "wikipedia"]
-        assert [spec.key for spec in group_specs("persona")] == ["persona"]
+        assert [spec.key for spec in group_specs("persona")] == [
+            "persona", "analysis_persona", "simple_persona"]
 
 
 @pytest.mark.unit
@@ -247,6 +248,7 @@ GROUP_OVERRIDES = {
     "temperature": 1.2,
     "reasoning_effort": "low",
     "persona": "Ты - пират",
+    "analysis_persona": "Ты - летописец",
     "inline_max_tokens": 222,
     "inline_temperature": 0.3,
     "inline_reasoning_effort": "default",
@@ -273,7 +275,28 @@ class TestClientOverrides:
         assert kwargs["model"] == "group-model"
         assert kwargs["max_tokens"] == 111 and kwargs["temperature"] == 1.2
         assert kwargs["extra_body"]["reasoning"] == {"effort": "low"}
-        assert "Ты - пират" in kwargs["messages"][0]["content"]
+        system = kwargs["messages"][0]["content"]
+        assert "Ты - летописец" in system and "Ты - пират" not in system
+
+    def test_simple_persona_resolution(self):
+        client = _client()
+        # Nothing set: the main persona
+        assert client.effective().simple_persona == DEFAULT_PERSONA
+        assert client.effective({"persona": "Пират"}).simple_persona == "Пират"
+        client.set_simple_persona("Справочник")
+        assert client.effective().simple_persona == "Справочник"
+        # The scope's own main persona beats the global persona of general questions
+        assert client.effective({"persona": "Пират"}).simple_persona == "Пират"
+        assert client.effective({"persona": "Пират", "simple_persona": "Свой"}).simple_persona == "Свой"
+        # An empty own value means "as the main persona" of the scope
+        assert client.effective({"simple_persona": ""}).simple_persona == DEFAULT_PERSONA
+
+    def test_analysis_persona_default_and_override(self):
+        client = _client()
+        assert client.effective().analysis_persona == DEFAULT_ANALYSIS_PERSONA
+        assert client.effective({"persona": "Пират"}).analysis_persona == DEFAULT_ANALYSIS_PERSONA
+        assert client.effective({"analysis_persona": " "}).analysis_persona == DEFAULT_ANALYSIS_PERSONA
+        assert client.effective({"analysis_persona": "Летописец"}).analysis_persona == "Летописец"
 
     async def test_analysis_without_overrides_is_unchanged(self):
         client = _client()
@@ -424,8 +447,10 @@ class TestAnalysisServiceOverrides:
         plain = service._generate_cache_key(messages)
         assert service._generate_cache_key(messages, overrides={"inline_debounce_seconds": 5}) == plain
         assert service._generate_cache_key(messages, overrides={"openai_model": "x"}) != plain
-        assert service._generate_cache_key(messages, overrides={"persona": "a"}) != \
-            service._generate_cache_key(messages, overrides={"persona": "b"})
+        assert service._generate_cache_key(messages, overrides={"analysis_persona": "a"}) != \
+            service._generate_cache_key(messages, overrides={"analysis_persona": "b"})
+        # The main persona is not used by the analysis
+        assert service._generate_cache_key(messages, overrides={"persona": "a"}) == plain
 
     async def test_answer_uses_group_debounce_and_context(self):
         service = _analysis_service({GROUP: {"inline_debounce_seconds": 15,
@@ -549,9 +574,13 @@ class TestGroupPanelSettings:
     async def test_persona_section_opens_card(self, deps, settings):
         await settings.set("persona", "Ты - <пират>", chat_id=GP_GROUP_ID)
         _, text, markup = await self._press(deps, settings, f"gp:{GP_GROUP_ID}:ss:persona")
+        assert "Для анализа" in text and "Для общих вопросов" in text
+        _, text, markup = await self._press(deps, settings, f"gp:{GP_GROUP_ID}:sk:persona")
         assert "своя для группы" in text and "&lt;пират&gt;" in text
         back = next(b for b in _buttons(markup) if b.text == "⬅️ Назад")
-        assert back.callback_data == f"gp:{GP_GROUP_ID}:st"
+        assert back.callback_data == f"gp:{GP_GROUP_ID}:ss:persona"
+        _, text, _ = await self._press(deps, settings, f"gp:{GP_GROUP_ID}:sk:simple_persona")
+        assert "как основная" in text and "blockquote" not in text
 
     async def test_reset_all_needs_confirmation(self, deps, settings):
         await settings.set("max_tokens", 100, chat_id=GP_GROUP_ID)
@@ -629,21 +658,32 @@ class TestPanelGroupSettings:
         group = await click_on(env, groups, "✅ Тестовая группа")
         assert "Свои настройки: 1" in group.text
         home = await click_on(env, group, "🎛️ Настройки группы")
-        persona = await click_on(env, home, "🎭 Персона")
+        section = await click_on(env, home, "🎭 Персона")
+        persona = await click_on(env, section, "Для анализа")
         assert "как в глобальных" in persona.text
+        await click_on(env, persona, "✏️ Изменить")
+        env.mm.reset_history()
+        await env.client.send("Ты - летописец")
+        persona = env.mm.last_message()
+        assert "своя для группы" in persona.text
+        assert env.settings.get("analysis_persona", PANEL_GROUP_ID) == "Ты - летописец"
+        assert env.targets.openai_client.get_analysis_persona() == DEFAULT_ANALYSIS_PERSONA
+
+        section = await click_on(env, persona, "⬅️ Назад")
+        persona = await click_on(env, section, "Основная")
         await click_on(env, persona, "✏️ Изменить")
         env.mm.reset_history()
         await env.client.send("Ты - пират")
         persona = env.mm.last_message()
-        assert "своя для группы" in persona.text
         assert env.settings.get("persona", PANEL_GROUP_ID) == "Ты - пират"
         assert env.targets.openai_client.get_persona() == DEFAULT_PERSONA
 
-        home = await click_on(env, persona, "⬅️ Настройки группы")
+        section = await click_on(env, persona, "⬅️ Назад")
+        home = await click_on(env, section, "⬅️ Настройки группы")
         confirm = await click_on(env, home, "♻️ Сбросить все")
         home = await click_on(env, confirm, "♻️ Да, сбросить")
         assert env.settings.overridden_keys(PANEL_GROUP_ID) == []
-        assert "Сброшено настроек: 2" in home.text
+        assert "Сброшено настроек: 3" in home.text
 
         group = await click_on(env, home, "⬅️ К группе")
         groups = await click_on(env, group, "⬅️ Группы")

@@ -213,7 +213,8 @@ class TestPanelDoesNotSwallowMessages:
 
     async def test_commands_pass_in_input_state(self, env):
         message = await open_panel(env)
-        persona = await click_on(env, message, "🎭 Персона")
+        section = await click_on(env, message, "🎭 Персона")
+        persona = await click_on(env, section, "Основная")
         await click_on(env, persona, "✏️ Изменить")
         await env.client.send("/ask вопрос")
         assert env.passed == ["/ask вопрос"]
@@ -224,7 +225,9 @@ class TestPanelDoesNotSwallowMessages:
 class TestPanelScreens:
     async def test_persona_edit_and_reset(self, env):
         message = await open_panel(env)
-        persona = await click_on(env, message, "🎭 Персона")
+        section = await click_on(env, message, "🎭 Персона")
+        assert "Для анализа" in section.text and "Для общих вопросов" in section.text
+        persona = await click_on(env, section, "Основная")
         assert "стандартная" in persona.text
         await click_on(env, persona, "✏️ Изменить")
 
@@ -237,6 +240,30 @@ class TestPanelScreens:
         await click_on(env, updated, "↩️ Стандартная персона")
         assert env.targets.openai_client.get_persona() == DEFAULT_PERSONA
         assert "persona" not in env.repo.data
+        # Back leads to the list of personas
+        section = await click_on(env, env.mm.last_message(), "⬅️ Назад")
+        assert "Для общих вопросов" in section.text
+
+    async def test_analysis_and_simple_personas(self, env):
+        message = await open_panel(env)
+        section = await click_on(env, message, "🎭 Персона")
+        persona = await click_on(env, section, "Для анализа")
+        assert "СТИЛЬ СВОДОК" in persona.text
+        await click_on(env, persona, "✏️ Изменить")
+        await env.client.send("Ты - летописец")
+        client = env.targets.openai_client
+        assert client.get_analysis_persona() == "Ты - летописец"
+        assert client.get_persona() == DEFAULT_PERSONA
+        assert env.repo.data["analysis_persona"] == "Ты - летописец"
+
+        section = await click_on(env, env.mm.last_message(), "⬅️ Назад")
+        persona = await click_on(env, section, "Для общих вопросов")
+        assert "как основная" in persona.text
+        await click_on(env, persona, "✏️ Изменить")
+        await env.client.send("Ты - справочник")
+        assert client.get_simple_persona() == "Ты - справочник"
+        await click_on(env, env.mm.last_message(), "↩️ Стандартная персона")
+        assert client.get_simple_persona() == ""
 
     async def test_analysis_starts_in_background(self, env, monkeypatch):
         started = MagicMock()

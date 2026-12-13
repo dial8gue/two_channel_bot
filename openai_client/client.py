@@ -13,6 +13,7 @@ from database.models import MessageModel
 from utils.timezone_helper import format_datetime, convert_to_timezone
 from utils.message_formatter import MessageFormatter
 from .prompts import (
+    DEFAULT_ANALYSIS_PERSONA,
     DEFAULT_PERSONA,
     QUESTION_CLASSIFIER_SYSTEM_PROMPT,
     IMAGE_DESCRIPTION_SYSTEM_PROMPT,
@@ -44,7 +45,7 @@ class OpenAIClientError(Exception):
 class OpenAIClient:
     """Client for interacting with OpenAI API to analyze messages."""
     
-    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4o-mini", classifier_model: str = "deepseek/deepseek-chat", max_tokens: int = 4000, inline_max_tokens: int = 500, timezone: Optional[str] = None, vision_model: str = "google/gemini-2.5-flash", vision_enabled: bool = True, vision_max_tokens: int = 2000, web_search_enabled: bool = False, web_search_engine: str = "exa", web_search_max_results: int = 3, web_search_max_total_results: int = 3, web_search_context_size: str = "low", reasoning_effort: Optional[str] = None, inline_reasoning_effort: Optional[str] = None, inline_context_messages: int = 10, temperature: float = 0.7, inline_temperature: float = 0.8, persona: Optional[str] = None, providers: Optional[list] = None):
+    def __init__(self, api_key: str, base_url: str = None, model: str = "gpt-4o-mini", classifier_model: str = "deepseek/deepseek-chat", max_tokens: int = 4000, inline_max_tokens: int = 500, timezone: Optional[str] = None, vision_model: str = "google/gemini-2.5-flash", vision_enabled: bool = True, vision_max_tokens: int = 2000, web_search_enabled: bool = False, web_search_engine: str = "exa", web_search_max_results: int = 3, web_search_max_total_results: int = 3, web_search_context_size: str = "low", reasoning_effort: Optional[str] = None, inline_reasoning_effort: Optional[str] = None, inline_context_messages: int = 10, temperature: float = 0.7, inline_temperature: float = 0.8, persona: Optional[str] = None, providers: Optional[list] = None, analysis_persona: Optional[str] = None, simple_persona: Optional[str] = None):
         """
         Initialize OpenAI client.
         
@@ -72,8 +73,11 @@ class OpenAIClient:
                 message (or the last N without a quote) are used as context for answers
             temperature: Sampling temperature for analysis requests (0.0 - 2.0)
             inline_temperature: Sampling temperature for /ask answers (0.0 - 2.0)
-            persona: Bot persona (role and style) inserted into system prompts.
+            persona: Main bot persona (role and style) of answers and threads.
                 None/empty = DEFAULT_PERSONA
+            analysis_persona: Persona of chat analysis. None/empty = DEFAULT_ANALYSIS_PERSONA
+            simple_persona: Persona of general questions without chat context.
+                None/empty = the main persona
         """
         import httpx
         # Read timeout resets on each chunk received, so long generation won't be interrupted
@@ -107,6 +111,8 @@ class OpenAIClient:
         self.temperature = self._validate_temperature(temperature, "temperature")
         self.inline_temperature = self._validate_temperature(inline_temperature, "inline_temperature")
         self.persona = self._normalize_persona(persona)
+        self.analysis_persona = self._normalize_persona(analysis_persona, DEFAULT_ANALYSIS_PERSONA)
+        self.simple_persona = self._normalize_persona(simple_persona, "")
         self.providers: list = self._normalize_providers(providers)
         logger.info(
             "OpenAI client initialized",
@@ -131,6 +137,8 @@ class OpenAIClient:
                 "temperature": self.temperature,
                 "inline_temperature": self.inline_temperature,
                 "custom_persona": self.persona != DEFAULT_PERSONA,
+                "custom_analysis_persona": self.analysis_persona != DEFAULT_ANALYSIS_PERSONA,
+                "custom_simple_persona": bool(self.simple_persona),
                 "providers": self.providers,
             }
         )
@@ -316,11 +324,11 @@ class OpenAIClient:
         return self.inline_temperature
 
     @classmethod
-    def _normalize_persona(cls, value: Optional[str]) -> str:
-        """Strip persona text; None/empty falls back to DEFAULT_PERSONA."""
+    def _normalize_persona(cls, value: Optional[str], default: str = DEFAULT_PERSONA) -> str:
+        """Strip persona text; None/empty falls back to ``default``."""
         text = (value or "").strip()
         if not text:
-            return DEFAULT_PERSONA
+            return default
         if len(text) > cls.MAX_PERSONA_LENGTH:
             raise ValueError(
                 f"persona is too long ({len(text)} chars, max {cls.MAX_PERSONA_LENGTH})"
@@ -342,6 +350,28 @@ class OpenAIClient:
     def is_default_persona(self) -> bool:
         """Whether the default persona is in use."""
         return self.persona == DEFAULT_PERSONA
+
+    def set_analysis_persona(self, value: Optional[str]) -> None:
+        """Change the persona of chat analysis. None/empty resets to DEFAULT_ANALYSIS_PERSONA."""
+        self.analysis_persona = self._normalize_persona(value, DEFAULT_ANALYSIS_PERSONA)
+        logger.info(
+            "analysis persona changed",
+            extra={"length": len(self.analysis_persona),
+                   "is_default": self.analysis_persona == DEFAULT_ANALYSIS_PERSONA},
+        )
+
+    def get_analysis_persona(self) -> str:
+        """Return the persona of chat analysis."""
+        return self.analysis_persona
+
+    def set_simple_persona(self, value: Optional[str]) -> None:
+        """Change the persona of general questions. None/empty = use the main persona."""
+        self.simple_persona = self._normalize_persona(value, "")
+        logger.info("simple persona changed", extra={"length": len(self.simple_persona)})
+
+    def get_simple_persona(self) -> str:
+        """Return the persona of general questions ("" = the main persona)."""
+        return self.simple_persona
 
     def set_vision_max_tokens(self, value: int) -> None:
         """Change max_tokens used for vision image descriptions."""
@@ -465,6 +495,8 @@ class OpenAIClient:
         "web_search_max_total_results": "web_search_max_total_results",
         "web_search_context_size": "web_search_context_size",
         "persona": "persona",
+        "analysis_persona": "analysis_persona",
+        "simple_persona": "simple_persona",
         # Connection: requests of the scope go through its own AsyncOpenAI client
         "openai_api_key": "_api_key",
         "openai_base_url": "_base_url",
@@ -494,12 +526,22 @@ class OpenAIClient:
                 value = self._normalize_reasoning_effort(value)
             elif attr == "persona":
                 value = self._normalize_persona(value)
+            elif attr == "analysis_persona":
+                value = self._normalize_persona(value, DEFAULT_ANALYSIS_PERSONA)
+            elif attr == "simple_persona":
+                value = self._normalize_persona(value, "")
             elif attr == "_base_url":
                 # "" = the standard OpenAI endpoint, like the global setting
                 value = (value or "").strip() or None
             elif attr == "providers":
                 value = self._normalize_providers(value)
             values[attr] = value
+        # General questions without their own persona use the main one. The
+        # closer value wins: the scope's own main persona beats the global
+        # persona of general questions.
+        own_simple = bool(values.get("simple_persona")) and "simple_persona" in (overrides or {})
+        if not own_simple and ("persona" in (overrides or {}) or not values.get("simple_persona")):
+            values["simple_persona"] = values["persona"]
         return SimpleNamespace(**values)
 
     def _client_for(self, settings=None):
@@ -993,7 +1035,7 @@ class OpenAIClient:
             response, analysis = await self._create_main_completion("analyze_messages", dict(
                 model=s.model,
                 messages=[
-                    {"role": "system", "content": build_analysis_system_prompt(s.persona)},
+                    {"role": "system", "content": build_analysis_system_prompt(s.analysis_persona)},
                     {"role": "user", "content": prompt}
                 ],
                 max_tokens=s.max_tokens,
@@ -1396,7 +1438,7 @@ class OpenAIClient:
             # schema here is OpenRouter-specific (``type`` is a literal
             # "openrouter:web_search"), and the SDK would reject it in its
             # strict ``tools`` typing otherwise.
-            system_content = build_simple_question_system_prompt(s.persona)
+            system_content = build_simple_question_system_prompt(s.simple_persona)
             genders_block = build_genders_block(genders)
             if genders_block:
                 system_content += "\n\n" + genders_block
