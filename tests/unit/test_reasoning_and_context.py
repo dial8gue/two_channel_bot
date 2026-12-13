@@ -70,6 +70,18 @@ class TestReasoningEffortClient:
         assert body["reasoning"] == {"effort": "high"}
         assert body["tools"][0]["type"] == "openrouter:web_search"
 
+    def test_web_search_tool_perplexity_and_custom_engine(self):
+        client = _make_client(web_search_enabled=True, web_search_engine="perplexity",
+                              web_search_max_results=25)
+        params = client._build_web_search_tool()["parameters"]
+        assert params["engine"] == "perplexity"
+        assert params["max_results"] == 20  # Perplexity accepts 1-20
+        client.set_web_search_engine("Some-New-Engine")
+        params = client._build_web_search_tool()["parameters"]
+        assert params == {**params, "engine": "some-new-engine", "max_results": 25}
+        with pytest.raises(ValueError):
+            client.set_web_search_engine("bad engine")
+
     async def test_classifier_does_not_get_reasoning(self):
         client = _make_client(reasoning_effort="none")
         await client._needs_chat_context("вопрос", has_reply=False)

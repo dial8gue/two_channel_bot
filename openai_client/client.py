@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional
 from openai import AsyncOpenAI, RateLimitError, APIConnectionError
 from openai import APIError as OpenAIAPIError
+from config.settings import normalize_web_search_engine
 from database.models import MessageModel
 from utils.timezone_helper import format_datetime, convert_to_timezone
 from utils.message_formatter import MessageFormatter
@@ -69,7 +70,8 @@ class OpenAIClient:
             vision_enabled: Whether image recognition is enabled
             vision_max_tokens: Maximum tokens for vision API requests
             web_search_enabled: Whether OpenRouter web search server tool is attached
-            web_search_engine: Search engine: auto | native | exa | firecrawl | parallel
+            web_search_engine: Search engine: auto | native | exa | perplexity | firecrawl | parallel
+                or any other OpenRouter engine name
             web_search_max_results: Max results per single search call
             web_search_max_total_results: Max total results across all search calls in a request
             web_search_context_size: Context size per result: low | medium | high
@@ -631,7 +633,8 @@ class OpenAIClient:
     # Web Search (OpenRouter server tool) configuration                  #
     # ------------------------------------------------------------------ #
 
-    _VALID_WEB_ENGINES = {"auto", "native", "exa", "firecrawl", "parallel"}
+    # Perplexity accepts max_results 1-20 (other engines 1-25)
+    _PERPLEXITY_MAX_RESULTS = 20
     _VALID_WEB_CONTEXT_SIZES = {"low", "medium", "high"}
 
     def set_web_search_enabled(self, enabled: bool) -> None:
@@ -651,11 +654,10 @@ class OpenAIClient:
         """Change the search engine used by the OpenRouter web search tool."""
         if not engine:
             raise ValueError("engine cannot be empty")
-        engine = engine.strip().lower()
-        if engine not in self._VALID_WEB_ENGINES:
-            raise ValueError(
-                f"engine must be one of {sorted(self._VALID_WEB_ENGINES)}, got: {engine}"
-            )
+        normalized = normalize_web_search_engine(engine)
+        if normalized is None:
+            raise ValueError(f"invalid engine name: {engine!r}")
+        engine = normalized
         old = self.web_search_engine
         self.web_search_engine = engine
         logger.info(
@@ -734,11 +736,14 @@ class OpenAIClient:
         s = settings if settings is not None else self
         if not s.web_search_enabled:
             return None
+        max_results = s.web_search_max_results
+        if s.web_search_engine == "perplexity":
+            max_results = min(max_results, self._PERPLEXITY_MAX_RESULTS)
         return {
             "type": "openrouter:web_search",
             "parameters": {
                 "engine": s.web_search_engine,
-                "max_results": s.web_search_max_results,
+                "max_results": max_results,
                 "max_total_results": s.web_search_max_total_results,
                 "search_context_size": s.web_search_context_size,
             },

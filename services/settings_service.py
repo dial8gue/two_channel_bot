@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from config.settings import Config
+from config.settings import KNOWN_WEB_SEARCH_ENGINES, Config, normalize_web_search_engine
 from services import summary_defaults
 from services.settings_spec import (  # noqa: F401  (re-exported for the UI modules)
     KIND_BOOL, KIND_CHOICE, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
@@ -187,6 +187,15 @@ def _validate_timezone(text: str) -> str:
         return pytz.timezone(text).zone
     except pytz.exceptions.UnknownTimeZoneError:
         raise LocalizedError("Неизвестный часовой пояс. Пример: Europe/Moscow.")
+
+
+def _validate_web_search_engine(text: str) -> str:
+    value = normalize_web_search_engine(text)
+    if value is None:
+        raise LocalizedError(
+            "Нужно имя движка латиницей без пробелов, например exa или perplexity."
+        )
+    return value
 
 
 _MINUTES_MAX = 7 * 24 * 60
@@ -577,13 +586,13 @@ SETTINGS: List[SettingSpec] = [
         per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
-        key="web_search_engine", label="Движок", section="web", kind=KIND_CHOICE,
+        key="web_search_engine", label="Движок", section="web", kind=KIND_STR,
         getter=lambda t: t.openai_client.get_web_search_engine(),
         setter=lambda t, v: t.openai_client.set_web_search_engine(v),
-        help="exa — универсальный, native — поиск провайдера, auto — native, если есть. "
-             "firecrawl требует BYOK.",
-        choices=(("auto", "auto"), ("exa", "exa"), ("native", "native"),
-                 ("firecrawl", "firecrawl"), ("parallel", "parallel")),
+        help="exa — универсальный, native — поиск провайдера, auto — native, если есть, "
+             "perplexity — Perplexity Search ($0.005 за запрос). firecrawl требует BYOK. "
+             "Можно ввести своё имя движка OpenRouter.",
+        presets=KNOWN_WEB_SEARCH_ENGINES, validator=_validate_web_search_engine,
         per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(

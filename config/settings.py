@@ -9,6 +9,18 @@ from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
 
+# Engines of the OpenRouter web search tool known at the time of writing.
+# Any other name matching _WEB_SEARCH_ENGINE_RE is accepted as a custom engine,
+# so a newly added OpenRouter engine can be used without a code change.
+KNOWN_WEB_SEARCH_ENGINES = ("auto", "exa", "native", "perplexity", "parallel", "firecrawl")
+_WEB_SEARCH_ENGINE_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,39}$")
+
+
+def normalize_web_search_engine(value) -> Optional[str]:
+    """Lowercased engine name, or None when it is not a valid identifier."""
+    text = str(value or "").strip().lower()
+    return text if _WEB_SEARCH_ENGINE_RE.match(text) else None
+
 
 @dataclass
 class Config:
@@ -72,7 +84,7 @@ class Config:
     
     # Web Search (OpenRouter server tool: openrouter:web_search)
     web_search_enabled: bool
-    web_search_engine: str  # auto | native | exa | firecrawl | parallel
+    web_search_engine: str  # KNOWN_WEB_SEARCH_ENGINES or a custom OpenRouter engine name
     web_search_max_results: int
     web_search_max_total_results: int
     web_search_context_size: str  # low | medium | high
@@ -305,11 +317,10 @@ class Config:
         cls._validate_positive("WEB_SEARCH_MAX_TOTAL_RESULTS", web_search_max_total_results)
         
         # Validate web search engine
-        valid_engines = {"auto", "native", "exa", "firecrawl", "parallel"}
-        if web_search_engine not in valid_engines:
+        if normalize_web_search_engine(web_search_engine) is None:
             raise ValueError(
-                f"WEB_SEARCH_ENGINE must be one of {sorted(valid_engines)}, "
-                f"got: {web_search_engine}"
+                f"WEB_SEARCH_ENGINE must be an engine name like "
+                f"{', '.join(KNOWN_WEB_SEARCH_ENGINES)}, got: {web_search_engine}"
             )
         
         # Validate web search context size

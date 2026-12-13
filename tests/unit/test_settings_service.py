@@ -112,9 +112,17 @@ class TestCoerce:
             coerce(get_spec("temperature"), raw)
 
     def test_choice(self):
-        assert coerce(get_spec("web_search_engine"), " EXA ") == "exa"
+        assert coerce(get_spec("web_search_context_size"), " LOW ") == "low"
         with pytest.raises(ValueError, match="Допустимые"):
-            coerce(get_spec("web_search_engine"), "google")
+            coerce(get_spec("web_search_context_size"), "huge")
+
+    def test_web_search_engine_presets_and_custom(self):
+        spec = get_spec("web_search_engine")
+        assert "perplexity" in spec.presets
+        assert coerce(spec, " Perplexity ") == "perplexity"
+        assert coerce(spec, "my-engine") == "my-engine"
+        with pytest.raises(ValueError, match="имя движка"):
+            coerce(spec, "two words")
 
     @pytest.mark.parametrize("raw,expected", [("вкл", True), ("off", False), (True, True)])
     def test_bool(self, raw, expected):
@@ -210,7 +218,7 @@ class TestLoadAll:
         service, _ = _service({
             "max_tokens": "-1",
             "inline_debounce_seconds": "0",
-            "web_search_engine": "google",
+            "web_search_engine": "bad engine!",
             "temperature": "hot",
             "openai_model": "",
             "persona": "",
@@ -336,4 +344,4 @@ class TestOptions:
         assert info["display"] == "4000"
         assert info["text_input"] is True
         assert info["overridden"] is False
-        assert service.describe("web_search_engine")["text_input"] is False
+        assert service.describe("web_search_context_size")["text_input"] is False

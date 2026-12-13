@@ -366,10 +366,14 @@ EN = {
     "Работает только через OpenRouter (Base URL https://openrouter.ai/api/v1).":
         "Works only via OpenRouter (Base URL https://openrouter.ai/api/v1).",
     "Движок": "Engine",
-    "exa — универсальный, native — поиск провайдера, auto — native, если есть. "
-    "firecrawl требует BYOK.":
-        "exa — general purpose, native — the provider's own search, auto — native if available. "
-        "firecrawl requires BYOK.",
+    "exa — универсальный, native — поиск провайдера, auto — native, если есть, "
+    "perplexity — Perplexity Search ($0.005 за запрос). firecrawl требует BYOK. "
+    "Можно ввести своё имя движка OpenRouter.":
+        "exa — general purpose, native — the provider's own search, auto — native if available, "
+        "perplexity — Perplexity Search ($0.005 per request). firecrawl requires BYOK. "
+        "You can enter your own OpenRouter engine name.",
+    "Нужно имя движка латиницей без пробелов, например exa или perplexity.":
+        "Enter an engine name in Latin letters without spaces, e.g. exa or perplexity.",
     "Результатов на поиск": "Results per search",
     "Сколько результатов возвращает один поиск.": "How many results one search returns.",
     "Результатов всего": "Results in total",
