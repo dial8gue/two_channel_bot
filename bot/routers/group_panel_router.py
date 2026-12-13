@@ -25,6 +25,9 @@ from aiogram.types import (
 
 from bot.analysis_sender import start_analysis_in_background
 from bot.filters.admin_filter import IsAdminFilter
+from bot.initiative_text import (
+    history_html, load_history, run_result_text, status_lines as initiative_status_lines,
+)
 from bot.panel.router import group_setting_payload
 from config.settings import Config
 from services.admin_service import AdminService
@@ -83,6 +86,7 @@ async def build_home(
     note: str = "",
     settings_service: Optional[SettingsService] = None,
     lang: str = LANG_RU,
+    initiative_service=None,
 ) -> Tuple[str, InlineKeyboardMarkup]:
     """Main screen of the group panel."""
     enabled = await admin_service.is_group_enabled(chat_id)
@@ -100,6 +104,12 @@ async def build_home(
         collection="✅" if config.collection_enabled else "❌",
         count=count,
     )
+    if initiative_service is not None:
+        try:
+            status = await initiative_service.status(chat_id)
+            text += "\n\n" + "\n".join(_esc(line) for line in initiative_status_lines(status, lang))
+        except Exception as e:
+            logger.warning(f"Failed to read the initiative status of {chat_id}: {e}")
     if note:
         text += f"\n\n{note}"
     rows: List[List[InlineKeyboardButton]] = [
@@ -110,6 +120,11 @@ async def build_home(
             style="danger" if enabled else "success",
         )],
     ]
+    if initiative_service is not None:
+        rows.append([
+            _button(tr("💭 Написать сейчас", lang), _cb(chat_id, "iw")),
+            _button(tr("📜 Инициативы", lang), _cb(chat_id, "il")),
+        ])
     if settings_service is not None:
         own = len(settings_service.overridden_keys(chat_id))
         rows.append([_button(
@@ -126,6 +141,21 @@ async def build_home(
             text=tr("🖥 Mini App", lang), url=f"https://t.me/{me.username}?startapp=admin",
         )])
     rows.append([_button(tr("✖️ Закрыть", lang), _cb(chat_id, "x"))])
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def build_initiative_log(
+    chat_id: int, title: str, initiative_service, admin_service: AdminService,
+    lang: str = LANG_RU,
+) -> Tuple[str, InlineKeyboardMarkup]:
+    """Latest initiative attempts of the group."""
+    items = await load_history(initiative_service, admin_service, chat_id, lang)
+    text = tr("📜 <b>Инициативы «{title}»</b>", lang, title=_esc(title)) + "\n\n" \
+        + history_html(items, lang)
+    rows = [
+        [_button(tr("🔄 Обновить", lang), _cb(chat_id, "il"))],
+        [_button(tr("⬅️ Назад", lang), _cb(chat_id, "h"))],
+    ]
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -491,6 +521,7 @@ def create_group_panel_router(config: Config) -> Router:
         message_service: MessageService,
         config: Config,
         settings_service: Optional[SettingsService] = None,
+        initiative_service=None,
     ):
         """Show the group panel to the admin only."""
         chat_id = message.chat.id
@@ -499,6 +530,7 @@ def create_group_panel_router(config: Config) -> Router:
             admin_service, message_service, config,
             settings_service=settings_service,
             lang=lang_for(settings_service, message.from_user),
+            initiative_service=initiative_service,
         )
         admin_id = message.from_user.id
 
@@ -546,6 +578,7 @@ def create_group_panel_router(config: Config) -> Router:
         analysis_service: AnalysisService,
         config: Config,
         settings_service: Optional[SettingsService] = None,
+        initiative_service=None,
     ):
         """Buttons of the group panel."""
         lang = lang_for(settings_service, callback.from_user)
@@ -586,6 +619,14 @@ def create_group_panel_router(config: Config) -> Router:
                 await _edit(callback, *build_targets(chat_id, int(args[0]), lang=lang))
                 return
 
+            if action == "il" and initiative_service is not None:
+                await callback.answer()
+                title = await _group_title(bot, admin_service, chat_id)
+                await _edit(callback, *await build_initiative_log(
+                    chat_id, title, initiative_service, admin_service, lang=lang,
+                ))
+                return
+
             note = ""
             if action == "tg":
                 enabled = await admin_service.is_group_enabled(chat_id)
@@ -593,6 +634,10 @@ def create_group_panel_router(config: Config) -> Router:
                 await callback.answer(
                     tr("Бот выключен в группе", lang) if enabled else tr("Бот включён в группе", lang)
                 )
+            elif action == "iw" and initiative_service is not None:
+                await callback.answer(tr("⏳ Пишу сообщение…", lang))
+                result = await initiative_service.run(chat_id, force=True)
+                note = run_result_text(result.code, bool(config.debug_mode), lang)
             elif action == "r":
                 hours, target = int(args[0]), args[1]
                 to_group = target == TARGET_CHAT
@@ -619,6 +664,7 @@ def create_group_panel_router(config: Config) -> Router:
             await _edit(callback, *await build_home(
                 bot, chat_id, title, admin_service, message_service, config, note=note,
                 settings_service=settings_service, lang=lang,
+                initiative_service=initiative_service,
             ))
         except Exception as e:
             logger.error(f"Group panel action '{action}' failed: {e}", exc_info=True)

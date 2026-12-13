@@ -16,6 +16,7 @@ from openai_client.prompts import DEFAULT_ANALYSIS_PERSONA, DEFAULT_PERSONA
 from plugins import PLUGINS
 from services.analysis_service import AnalysisService
 from services.chat_summary_service import CHAT_SUMMARY_KEYS
+from services.initiative_service import INITIATIVE_KEYS
 from services.settings_service import (
     SETTINGS, SETTINGS_BY_KEY, SettingsService, group_sections, group_specs,
 )
@@ -74,7 +75,8 @@ def _service(rows=None):
 class TestRegistry:
     def test_per_group_keys_are_applied_somewhere(self):
         """Every per-group setting must be read by the client or the analysis service."""
-        service_keys = {"inline_debounce_seconds", "analysis_period_hours", *CHAT_SUMMARY_KEYS}
+        service_keys = {"inline_debounce_seconds", "analysis_period_hours", *CHAT_SUMMARY_KEYS,
+                        *INITIATIVE_KEYS}
         client_keys = set(OpenAIClient.GROUP_OVERRIDE_ATTRS)
         # Plugins read their own settings in their handlers
         plugin_keys = {spec.key for plugin in PLUGINS for spec in plugin.settings}
@@ -90,8 +92,8 @@ class TestRegistry:
 
     def test_group_sections(self):
         ids = [section.id for section in group_sections()]
-        assert ids == ["models", "connection", "analysis", "ask", "chat_memory", "vision", "web",
-                       "persona", "wikipedia"]
+        assert ids == ["models", "connection", "analysis", "ask", "chat_memory", "initiative",
+                       "vision", "web", "persona", "wikipedia"]
         assert [spec.key for spec in group_specs("persona")] == [
             "persona", "analysis_persona", "simple_persona"]
 

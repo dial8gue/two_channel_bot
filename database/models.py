@@ -149,6 +149,39 @@ class SummaryModel:
 
 
 @dataclass
+class InitiativeStateModel:
+    """Initiative schedule of a group. Times are timezone-aware (UTC)."""
+    chat_id: int
+    # Next attempt; None = not scheduled (initiative off or just switched on)
+    next_at: Optional[datetime] = None
+    # When the schedule started: new messages are counted from here before the first post
+    since: Optional[datetime] = None
+    last_post_at: Optional[datetime] = None
+    # Local date (group time zone) of day_count, "YYYY-MM-DD"
+    day: str = ""
+    day_count: int = 0
+    # Result code of the last attempt (see services/initiative_service.py)
+    last_result: str = ""
+    last_run_at: Optional[datetime] = None
+
+
+@dataclass
+class InitiativeLogModel:
+    """One initiative attempt that reached the model."""
+    chat_id: int
+    created_at: datetime  # timezone-aware (UTC)
+    result: str  # result code, see services/initiative_service.py
+    requested: str = ""  # reply | post: what kind of message was asked for
+    score: Optional[float] = None
+    reason: str = ""
+    text: str = ""
+    reply_to: Optional[int] = None
+    message_id: Optional[int] = None  # the sent message; None in debug mode / not sent
+    forced: bool = False  # "write now" from the admin panel
+    id: Optional[int] = None
+
+
+@dataclass
 class ThreadUserModel:
     """Access status of a user in threads."""
     user_id: int

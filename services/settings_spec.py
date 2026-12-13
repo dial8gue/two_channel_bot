@@ -56,8 +56,9 @@ class SettingSpec:
     per_thread: bool = False
     # Can be overridden in the Guest Mode profile (chat_id=GUEST_SCOPE)
     per_guest: bool = False
-    # Str settings only: an empty value is allowed and shown with this label
-    # (e.g. "as the main model")
+    # Str / text settings: an empty value ("") is allowed and shown with this
+    # label (e.g. "as the main model"). Int / float settings: the empty value
+    # is None ("as in answers"), so 0 stays a normal number.
     empty_label: str = ""
     # Int settings only: 0 means "auto" = the recommended value (see ``recommend``)
     auto: bool = False
@@ -66,6 +67,9 @@ class SettingSpec:
     recommend: Optional[Callable[[Callable[[str], Any], str], Optional[Tuple[Any, str]]]] = None
     # Choice settings only: labels are shown as is, not translated (language names)
     native_choices: bool = False
+    # Str settings only: validator(text) -> normalized text, raises LocalizedError.
+    # Runs instead of the generic length / whitespace checks.
+    validator: Optional[Callable[[str], str]] = None
 
     @property
     def allows_text_input(self) -> bool:

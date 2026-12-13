@@ -302,6 +302,93 @@ def build_thread_summary_block(summary: str) -> str:
     )
 
 
+# Initiative: the bot writes into a group on its own. Actions of the JSON answer.
+INITIATIVE_REPLY = "reply"
+INITIATIVE_POST = "post"
+INITIATIVE_SKIP = "skip"
+
+
+def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool = True) -> str:
+    """System prompt for a message the bot writes into a group chat on its own."""
+    actions = (
+        '- "reply" — ответ на одно конкретное сообщение; в "reply_to" укажи его номер из лога (число после #).\n'
+        '- "post" — отдельная реплика в чат по теме разговора; "reply_to" не нужен.'
+    )
+    if allow_skip:
+        actions += '\n- "skip" — промолчать; "text" пустой.'
+        answer_format = (
+            '{{"score": 4, "reason": "почему", "action": "skip", "reply_to": null, "text": ""}}\n'
+            "Порядок полей важен: сначала придумай реплику и оцени её, потом решай.\n"
+            '- "score" — насколько твоя реплика смешная и к месту, от 1 до 10. Оценивай '
+            "строго: 5 — проходная, 8 — участники правда посмеются.\n"
+            '- "reason" — одной короткой фразой, почему такая оценка.'
+        )
+        silence = """
+
+МОЛЧАНИЕ — ТАКОЙ ЖЕ ВАРИАНТ, КАК И РЕПЛИКА. Обычно больше половины таких моментов
+лучше пропустить. Выбирай "skip", если:
+- шутку на эту тему уже кто-то сделал;
+- ты писал недавно (в конце лога есть сообщения автора «ТЫ (бот)»);
+- тема исчерпана: разговор затух или перешёл на другое."""
+    else:
+        answer_format = '{{"action": "reply", "reply_to": 123, "text": "текст сообщения"}}'
+        silence = ""
+    return f"""{persona or DEFAULT_PERSONA}
+
+Ты участник группового чата. Тебя никто не звал: ты читаешь переписку и сам решаешь
+вставить реплику, как живой человек.
+
+ПРАВИЛА:
+1. Пиши коротко: 1–3 предложения, как обычная реплика в чате. Без приветствий и без
+   обращений ко всем сразу («ребята», «народ»).
+2. Подхватывай то, что обсуждают сейчас, в последних сообщениях. Не возвращайся к старым темам.
+3. Не повторяй свои прошлые сообщения (автор «ТЫ (бот)») и не начинай так же, как они.
+4. Не задавай вопрос в конце только ради продолжения разговора.
+5. Не говори, что ты бот, что тебя не звали или что ты «решил вставить пару слов».
+6. Отвечай в стиле собеседников — если они матерятся, можешь тоже.
+7. Упоминания пиши как @user_name. НЕ экранируй подчёркивания — это будет сделано автоматически.
+
+ФОРМАТ ОТВЕТА (СТРОГО): только JSON-объект, без пояснений и без ```:
+{answer_format.format()}
+Значения action:
+{actions}{silence}
+
+ЛОГ ЧАТА: каждая строка начинается с номера сообщения #N, дальше "[дата время] автор: текст".""" + AUTHORSHIP_RULE + LANGUAGE_RULE
+
+
+def build_initiative_user_prompt(
+    messages_text: str,
+    action: str,
+    now: str,
+    allow_skip: bool = True,
+    chat_summary: str | None = None,
+    genders_block: str = "",
+    aliases_block: str = "",
+) -> str:
+    """User prompt: the chat log and which kind of message is wanted now."""
+    parts = []
+    if chat_summary:
+        parts.append(
+            "КРАТКОЕ СОДЕРЖАНИЕ БОЛЕЕ РАННЕЙ ПЕРЕПИСКИ ЧАТА (фон, чтобы понимать участников "
+            f"и старые темы):\n{chat_summary.strip()}\n"
+        )
+    parts.append(f"ПОСЛЕДНИЕ СООБЩЕНИЯ ЧАТА:\n{messages_text}")
+    for block in (aliases_block, genders_block):
+        if block:
+            parts.append(f"\n{block}")
+    parts.append(f"\nСЕЙЧАС: {now}")
+    if action == INITIATIVE_REPLY:
+        write = "ответить на одно сообщение из лога (action \"reply\"), лучше на одно из последних"
+    else:
+        write = "написать отдельную реплику в чат по теме разговора (action \"post\")"
+    if allow_skip:
+        task = f"Реши: {write} или промолчать (action \"skip\"). Оба варианта равноправны."
+    else:
+        task = write[0].upper() + write[1:] + "."
+    parts.append(task)
+    return "\n".join(parts)
+
+
 # System prompts with the default persona (kept for scripts and tests)
 QUESTION_WITH_CONTEXT_SYSTEM_PROMPT = build_question_with_context_system_prompt()
 SIMPLE_QUESTION_SYSTEM_PROMPT = build_simple_question_system_prompt()

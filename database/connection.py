@@ -211,6 +211,40 @@ class DatabaseConnection:
                     updated_at DATETIME NOT NULL
                 )
             """)
+            # Initiative schedule of a group: next attempt, the bot's own posts
+            # today and the result of the last attempt (times are UTC ISO strings)
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS initiative_state (
+                    chat_id INTEGER PRIMARY KEY,
+                    next_at TEXT,
+                    since TEXT,
+                    last_post_at TEXT,
+                    day TEXT NOT NULL DEFAULT '',
+                    day_count INTEGER NOT NULL DEFAULT 0,
+                    last_result TEXT NOT NULL DEFAULT '',
+                    last_run_at TEXT
+                )
+            """)
+            # History of initiative attempts that reached the model (sent, silent,
+            # failed); trimmed to the newest rows by InitiativeRepository
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS initiative_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    requested TEXT NOT NULL DEFAULT '',
+                    score REAL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    text TEXT NOT NULL DEFAULT '',
+                    reply_to INTEGER,
+                    message_id INTEGER,
+                    forced INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+            await conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_initiative_log_chat ON initiative_log(chat_id, id)
+            """)
             # Who may talk to the bot in threads (status: allowed | blocked | pending)
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS thread_users (

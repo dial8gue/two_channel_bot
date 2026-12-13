@@ -189,7 +189,7 @@ function cellBody(opts) {
   return h("span", { class: "cell-body" },
     h("span", { class: "cell-title" + (opts.wrap ? " wrap" : "") },
       opts.title, opts.badge ? h("span", { class: "badge" }, opts.badge) : null),
-    opts.subtitle ? h("span", { class: "cell-subtitle" }, opts.subtitle) : null,
+    opts.subtitle ? h("span", { class: "cell-subtitle" + (opts.wrap ? " wrap" : "") }, opts.subtitle) : null,
   );
 }
 
@@ -498,7 +498,31 @@ async function sectionScreen(sectionId, chatId) {
   if (sectionId === "guest" && (chatId === undefined || chatId === null)) {
     nodes.push(section({}, navCell(t("🎛️ Профиль Guest Mode"), guestProfileScreen)));
   }
+  if (sectionId === "initiative") {
+    nodes.push(section({}, navCell(t("📜 Последние инициативы"), () => initiativeLogScreen(chatId))));
+  }
   return nodes;
+}
+
+/** Latest initiative attempts of one group (chatId) or of all groups. */
+async function initiativeLogScreen(chatId) {
+  const isGroup = chatId !== undefined && chatId !== null;
+  const data = await api("initiative/log" + (isGroup ? `?chat_id=${encodeURIComponent(chatId)}` : ""));
+  const title = head(plain(t("📜 Инициативы")), isGroup ? null : t("Все группы"));
+  if (!data.items.length) {
+    return [title, h("div", { class: "empty" },
+      t("Попыток пока не было. Здесь появятся сообщения бота и случаи, когда он решил промолчать."))];
+  }
+  return [
+    title,
+    section({ footer: t("Попытки, дошедшие до модели: отправленные сообщения и решения промолчать. Пропуски по расписанию и условиям сюда не попадают.") },
+      ...data.items.map((item) => cell({
+        // Text of the message (or the reason of silence) first, details below
+        title: [item.text ? `«${item.text}»` : "", item.reason].filter(Boolean).join("\n") || item.head,
+        subtitle: item.head,
+        wrap: true,
+      }))),
+  ];
 }
 
 function settingCell(info, chatId) {
@@ -715,12 +739,26 @@ async function groupScreen(chatId) {
       .catch(showError);
   };
 
+  // Schedule of the bot's own messages; the screen works without it
+  const initiative = await api(`groups/${chatId}/initiative`).catch(() => null);
+  const writeNow = (button) => {
+    busy(button, () => api(`groups/${chatId}/initiative`, {}))
+      .then((result) => { haptic(result.sent ? "success" : "warning"); toast(result.message); return refresh(); })
+      .catch(showError);
+  };
+  const initiativeSection = initiative ? section({
+    footer: h("div", {}, ...initiative.lines.map((line) => h("div", {}, line))),
+  },
+  cell({ ...iconTitle(t("💭 Написать сейчас")), tone: "accent", onClick: writeNow }),
+  navCell(t("📜 Инициативы"), () => initiativeLogScreen(chatId))) : null;
+
   return [
     head(group.title, t("{count} сообщ. · {chat_id}", { count: group.messages, chat_id: group.chat_id })),
     section({ footer: group.pending
       ? t("Бота добавил не админ. Включите, чтобы разрешить группу, или покиньте её.")
       : t("Выключенный бот не собирает сообщения и не отвечает в группе.") },
     toggleCell({ title: t("Бот активен в группе"), checked: group.enabled, onToggle: toggle })),
+    initiativeSection,
     section({}, navCell(t("🎛️ Настройки группы"), () => groupSettingsScreen(chatId), { value: group.overridden || null })),
     section({}, cell({ ...iconTitle(t("🚪 Покинуть группу")), tone: "destructive", onClick: leave })),
   ];

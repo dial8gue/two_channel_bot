@@ -168,6 +168,20 @@ class AnalysisService:
             logger.warning(f"Failed to load reply authors: {e}")
             return {}
 
+    async def prompt_people(self, messages: List[MessageModel], chat_id: int) -> Dict[str, Any]:
+        """
+        Genders, aliases and reply authors of the people in ``messages``, as
+        keyword arguments of the client's prompt builders (empty ones left out).
+
+        Never raises: the helpers swallow their errors.
+        """
+        values = (
+            ("genders", await self._collect_genders(messages)),
+            ("aliases", await self._collect_aliases(messages)),
+            ("reply_authors", await self._collect_reply_authors(messages, chat_id)),
+        )
+        return {key: value for key, value in values if value}
+
     async def save_bot_answer(
         self,
         chat_id: int,

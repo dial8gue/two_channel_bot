@@ -23,6 +23,7 @@ from services.settings_spec import (  # noqa: F401  (re-exported for the UI modu
     KIND_BOOL, KIND_CHOICE, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
     KIND_URL, Section, SettingSpec,
 )
+from utils.active_hours import normalize_active_hours
 from utils.i18n import LANG_AUTO, LANG_RU, UI_LANGUAGE_KEY, LocalizedError, tr
 
 
@@ -63,6 +64,10 @@ SECTIONS: List[Section] = [
     Section("chat_memory", "📚 Память чата",
             "Резюме ранней переписки группы: при ответах бот помнит больше, чем окно контекста.",
             primary="chat_summary_enabled"),
+    Section("initiative", "💭 Инициатива",
+            "Бот сам пишет в группу в случайное время: отвечает на чьё-то сообщение или "
+            "вставляет реплику по теме.",
+            primary="initiative_enabled"),
     Section("vision", "🖼️ Vision", "Распознавание картинок, стикеров и GIF."),
     Section("web", "🌐 Web Search", "Поиск в интернете через OpenRouter."),
     Section("guest", "👤 Guest Mode", "Ответы в чатах, где бота нет."),
@@ -167,6 +172,24 @@ def _recommend_max_messages(sizes, auto_value: Callable[[int], int]):
             text += " " + tr("⚠️ Сейчас значение меньше, сообщения теряются.", lang)
         return auto_value(batch), text
     return recommend
+
+
+def _validate_active_hours(text: str) -> str:
+    value = normalize_active_hours(text)
+    if value is None:
+        raise LocalizedError("Нужен диапазон часов, например 10-23 или 22-3.")
+    return value
+
+
+def _validate_timezone(text: str) -> str:
+    import pytz
+    try:
+        return pytz.timezone(text).zone
+    except pytz.exceptions.UnknownTimeZoneError:
+        raise LocalizedError("Неизвестный часовой пояс. Пример: Europe/Moscow.")
+
+
+_MINUTES_MAX = 7 * 24 * 60
 
 
 def _base_url_value(t: SettingsTargets) -> str:
@@ -355,6 +378,179 @@ SETTINGS: List[SettingSpec] = [
         max_value=summary_defaults.CHAT_MAX_MESSAGES_LIMITS[1],
         per_group=True, auto=True,
         recommend=_recommend_max_messages(_chat_sizes, summary_defaults.chat_max_messages),
+    ),
+    # --- Initiative ---
+    SettingSpec(
+        key="initiative_enabled", label="Инициатива", section="initiative", kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "initiative_enabled")),
+        setter=_set_attr("config", "initiative_enabled"),
+        help="Писать в группу без вызова, в случайное время. Включается глобально или "
+             "в настройках отдельной группы. Бот видит чат через базу, поэтому нужен "
+             "сбор сообщений.",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_mode", label="Режим", section="initiative", kind=KIND_CHOICE,
+        getter=lambda t: _cfg(t, "initiative_mode"),
+        setter=_set_attr("config", "initiative_mode"),
+        help="Реплай — ответ на конкретное сообщение, сообщение — отдельная реплика по теме. "
+             "Смешанный выбирает случайно по «Доле реплаев».",
+        choices=(("mix", "Смешанный"), ("reply", "Только реплаи"), ("post", "Только сообщения")),
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_reply_share", label="Доля реплаев", section="initiative", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_reply_share"),
+        setter=_set_attr("config", "initiative_reply_share"),
+        help="Для смешанного режима: как часто бот отвечает на конкретное сообщение, "
+             "а не пишет отдельное.",
+        unit="%", presets=(30, 50, 70, 90), min_value=0, max_value=100,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_interval_min", label="Интервал от", section="initiative", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_interval_min"),
+        setter=_set_attr("config", "initiative_interval_min"),
+        help="Следующая попытка — через случайное время между «Интервал от» и «Интервал до».",
+        unit="мин", presets=(15, 30, 60, 120), min_value=1, max_value=_MINUTES_MAX,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_interval_max", label="Интервал до", section="initiative", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_interval_max"),
+        setter=_set_attr("config", "initiative_interval_max"),
+        help="Верхняя граница случайной паузы между попытками.",
+        unit="мин", presets=(60, 120, 240, 480), min_value=1, max_value=_MINUTES_MAX,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_active_hours", label="Активные часы", section="initiative",
+        kind=KIND_STR,
+        getter=lambda t: _cfg(t, "initiative_active_hours"),
+        setter=_set_attr("config", "initiative_active_hours"),
+        help="Когда бот может писать, по часовому поясу группы: 10-23 — с 10:00 до 23:00, "
+             "22-3 — через полночь, 0-24 — круглосуточно.",
+        presets=("9-22", "10-23", "12-2", "0-24"), validator=_validate_active_hours,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_timezone", label="Часовой пояс", section="initiative", kind=KIND_STR,
+        getter=lambda t: _cfg(t, "initiative_timezone"),
+        setter=_set_attr("config", "initiative_timezone"),
+        help="Для активных часов и суточного лимита. Название из базы IANA, "
+             "например Europe/Moscow. Пусто — TIMEZONE бота.",
+        presets=("", "Europe/Moscow", "UTC"), empty_label="как у бота",
+        validator=_validate_timezone,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_daily_limit", label="В сутки", section="initiative", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_daily_limit"),
+        setter=_set_attr("config", "initiative_daily_limit"),
+        help="Не больше стольких сообщений за сутки. 0 — без лимита.",
+        unit="сообщ.", presets=(3, 5, 10, 0), min_value=0, max_value=1000,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_min_new_messages", label="Новых сообщений", section="initiative",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_min_new_messages"),
+        setter=_set_attr("config", "initiative_min_new_messages"),
+        help="Сколько сообщений людей должно появиться после прошлого сообщения бота. "
+             "0 — не проверять.",
+        unit="сообщ.", presets=(0, 5, 10, 20), min_value=0, max_value=1000,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_recent_window", label="Активность", section="initiative", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_recent_window"),
+        setter=_set_attr("config", "initiative_recent_window"),
+        help="Писать, только если кто-то писал за последние N минут. "
+             "0 — писать и в тишину, чтобы оживить чат.",
+        unit="мин", presets=(0, 15, 30, 60), min_value=0, max_value=_MINUTES_MAX,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_cooldown_after_bot", label="Пауза после бота", section="initiative",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_cooldown_after_bot"),
+        setter=_set_attr("config", "initiative_cooldown_after_bot"),
+        help="Пропустить попытку, если бот недавно писал сам или отвечал на вопрос. "
+             "0 — не проверять.",
+        unit="мин", presets=(0, 15, 30, 60), min_value=0, max_value=_MINUTES_MAX,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_context_messages", label="Контекст", section="initiative",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_context_messages"),
+        setter=_set_attr("config", "initiative_context_messages"),
+        help="Сколько последних сообщений чата видит модель.",
+        unit="сообщ.", presets=(20, 50, 100), min_value=1, max_value=500,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_use_chat_summary", label="Резюме чата", section="initiative",
+        kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "initiative_use_chat_summary")),
+        setter=_set_attr("config", "initiative_use_chat_summary"),
+        help="Добавлять резюме из «Памяти чата». Работает, когда память чата включена "
+             "для группы.",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_persona", label="Персона", section="initiative", kind=KIND_TEXT,
+        getter=lambda t: t.openai_client.get_initiative_persona(),
+        setter=lambda t, v: t.openai_client.set_initiative_persona(v),
+        help="Характер и стиль сообщений, которые бот пишет сам. Пусто — основная персона.",
+        empty_label="как основная",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_model", label="Модель", section="initiative", kind=KIND_STR,
+        getter=lambda t: _cfg(t, "initiative_model"),
+        setter=_set_attr("config", "initiative_model"),
+        help="Модель для самостоятельных сообщений. По умолчанию основная модель группы.",
+        presets=("",), empty_label="как основная",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_max_tokens", label="max_tokens", section="initiative", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_max_tokens"),
+        setter=_set_attr("config", "initiative_max_tokens"),
+        help="Лимит токенов ответа. По умолчанию как в «Ответах».",
+        presets=(None, 500, 1000, 2000), min_value=1, max_value=200_000,
+        empty_label="как в ответах",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_temperature", label="temperature", section="initiative",
+        kind=KIND_FLOAT,
+        getter=lambda t: _cfg(t, "initiative_temperature"),
+        setter=_set_attr("config", "initiative_temperature"),
+        help=_TEMPERATURE_HELP + " По умолчанию как в «Ответах».",
+        presets=(None, 0.8, 1.0, 1.2), min_value=0.0, max_value=2.0,
+        empty_label="как в ответах",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_allow_skip", label="Можно промолчать", section="initiative",
+        kind=KIND_BOOL,
+        getter=lambda t: bool(_cfg(t, "initiative_allow_skip")),
+        setter=_set_attr("config", "initiative_allow_skip"),
+        help="Модель может решить, что сказать нечего, и бот промолчит. "
+             "Так меньше неуместных сообщений.",
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_min_score", label="Порог оценки", section="initiative", kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_min_score"),
+        setter=_set_attr("config", "initiative_min_score"),
+        help="Модель оценивает свою реплику от 1 до 10: насколько смешно и к месту. "
+             "Бот пишет, только если оценка не ниже порога. Выше порог — реже сообщения. "
+             "Работает вместе с «Можно промолчать». 0 — не проверять.",
+        presets=(0, 5, 6, 7, 8), min_value=0, max_value=10,
+        per_group=True,
     ),
     # --- Vision ---
     SettingSpec(
@@ -780,6 +976,11 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
 
     if spec.auto and not isinstance(value, bool) and str(value).strip().lower() in _AUTO_WORDS:
         return AUTO_VALUE
+    if kind in (KIND_INT, KIND_FLOAT) and spec.empty_label and (
+        value is None or str(value).strip().lower() in _EMPTY_WORDS
+    ):
+        # "As in answers": the value of the related setting is used
+        return None
     if kind in (KIND_INT, KIND_FLOAT):
         error = LocalizedError(
             "Нужно целое число." if kind == KIND_INT else "Нужно число, например 0.8."
@@ -839,6 +1040,8 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
         return ""
     if not text:
         raise LocalizedError("Значение не может быть пустым.")
+    if kind == KIND_STR and spec.validator is not None:
+        return spec.validator(text)
     if kind in (KIND_STR, KIND_SECRET):
         if len(text) > MAX_STR_LENGTH:
             raise LocalizedError("Слишком длинно, максимум {limit} символов.", limit=MAX_STR_LENGTH)
@@ -857,6 +1060,8 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
 
 def to_db(spec: SettingSpec, value: Any) -> str:
     """Serialize a typed value for the config table."""
+    if value is None:
+        return ""
     if spec.kind == KIND_BOOL:
         return "true" if value else "false"
     if spec.kind == KIND_LIST:
@@ -878,6 +1083,8 @@ def from_db(spec: SettingSpec, raw: str) -> Any:
 def display_value(spec: SettingSpec, value: Any, lang: str = LANG_RU) -> str:
     """Human-readable value for the admin UI (plain text) in the given language."""
     kind = spec.kind
+    if value is None and spec.empty_label:
+        return tr(spec.empty_label, lang)
     if kind == KIND_BOOL:
         return tr("вкл" if value else "выкл", lang)
     if kind == KIND_SECRET:

@@ -124,6 +124,27 @@ class Config:
     # 0 = auto: computed from the context window (services/summary_defaults.py)
     chat_summary_batch: int = 0
     chat_summary_max_messages: int = 0
+    # Initiative: the bot writes into groups on its own at random moments
+    initiative_enabled: bool = False
+    initiative_mode: str = "mix"  # mix | reply | post
+    initiative_reply_share: int = 70  # % of replies in the mix mode
+    initiative_interval_min: int = 60  # minutes
+    initiative_interval_max: int = 240
+    initiative_active_hours: str = "10-23"
+    initiative_timezone: str = ""  # "" = TIMEZONE of the bot
+    initiative_daily_limit: int = 5  # 0 = no limit
+    initiative_min_new_messages: int = 10  # 0 = not checked
+    initiative_recent_window: int = 30  # minutes; 0 = also write into a silent chat
+    initiative_cooldown_after_bot: int = 15  # minutes; 0 = off
+    initiative_context_messages: int = 50
+    initiative_use_chat_summary: bool = True
+    initiative_model: str = ""  # "" = the main model of the group
+    # None = as in answers (inline_max_tokens / inline_temperature)
+    initiative_max_tokens: Optional[int] = None
+    initiative_temperature: Optional[float] = None
+    initiative_allow_skip: bool = True
+    # The model scores its own message 1-10; lower scores are not sent. 0 = off
+    initiative_min_score: int = 7
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -360,7 +381,68 @@ class Config:
             threads_user_daily_requests=threads_user_daily_requests,
             threads_user_daily_tokens=threads_user_daily_tokens,
             **summary,
+            **cls._get_initiative_env(),
         )
+
+    @classmethod
+    def _get_initiative_env(cls) -> dict:
+        """INITIATIVE_* variables: the bot's own messages in groups."""
+        from utils.active_hours import normalize_active_hours
+
+        values = {
+            "initiative_enabled": cls._get_bool_env("INITIATIVE_ENABLED", cls.initiative_enabled),
+            "initiative_use_chat_summary": cls._get_bool_env(
+                "INITIATIVE_USE_CHAT_SUMMARY", cls.initiative_use_chat_summary
+            ),
+            "initiative_allow_skip": cls._get_bool_env(
+                "INITIATIVE_ALLOW_SKIP", cls.initiative_allow_skip
+            ),
+        }
+        mode = (os.getenv("INITIATIVE_MODE") or cls.initiative_mode).strip().lower()
+        if mode not in ("mix", "reply", "post"):
+            raise ValueError(f"INITIATIVE_MODE must be one of mix, reply, post, got: {mode}")
+        values["initiative_mode"] = mode
+        limits = {
+            # name: (minimum, maximum)
+            "reply_share": (0, 100),
+            "interval_min": (1, 7 * 24 * 60),
+            "interval_max": (1, 7 * 24 * 60),
+            "daily_limit": (0, 1000),
+            "min_new_messages": (0, 1000),
+            "recent_window": (0, 7 * 24 * 60),
+            "cooldown_after_bot": (0, 7 * 24 * 60),
+            "context_messages": (1, 500),
+            "min_score": (0, 10),
+        }
+        for name, (low, high) in limits.items():
+            key = f"initiative_{name}"
+            value = cls._get_int_env(key.upper(), default=getattr(cls, key))
+            if not low <= value <= high:
+                raise ValueError(f"{key.upper()} must be between {low} and {high}, got: {value}")
+            values[key] = value
+        raw_hours = os.getenv("INITIATIVE_ACTIVE_HOURS")
+        hours = normalize_active_hours(raw_hours) if raw_hours and raw_hours.strip() \
+            else cls.initiative_active_hours
+        if hours is None:
+            raise ValueError(f"INITIATIVE_ACTIVE_HOURS must look like 10-23, got: {raw_hours}")
+        values["initiative_active_hours"] = hours
+        timezone = (os.getenv("INITIATIVE_TIMEZONE") or "").strip()
+        if timezone:
+            timezone = cls._get_validated_timezone_env("INITIATIVE_TIMEZONE", default=None) or ""
+        values["initiative_timezone"] = timezone
+        model = (os.getenv("INITIATIVE_MODEL") or "").strip()
+        values["initiative_model"] = "" if model.lower() in ("", "-", "default") else model
+        raw_tokens = (os.getenv("INITIATIVE_MAX_TOKENS") or "").strip()
+        if raw_tokens:
+            tokens = cls._get_int_env("INITIATIVE_MAX_TOKENS", default=0)
+            cls._validate_positive("INITIATIVE_MAX_TOKENS", tokens)
+            values["initiative_max_tokens"] = tokens
+        else:
+            values["initiative_max_tokens"] = None
+        values["initiative_temperature"] = cls._get_temperature_env(
+            "INITIATIVE_TEMPERATURE", default=None
+        )
+        return values
 
     @staticmethod
     def _get_summary_reasoning_env(key: str, default: str) -> str:

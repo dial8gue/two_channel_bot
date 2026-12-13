@@ -20,6 +20,9 @@ from aiohttp import web
 from bot.analysis_sender import start_analysis_in_background
 from bot.broadcast_sender import delete_broadcast, start_broadcast
 from bot.group_actions import leave_group
+from bot.initiative_text import (
+    load_history, run_result_text, status_lines as initiative_status_lines,
+)
 from services.broadcast_service import AUDIENCES, MAX_TEXT_LENGTH, text_draft
 from services.settings_service import (
     GUEST_SCOPE, SECTIONS, SETTINGS_BY_KEY, THREADS_SCOPE, scope_allows, scope_name,
@@ -370,6 +373,65 @@ async def leave_group_handler(request: web.Request) -> web.Response:
         return _fail(request, "Не удалось покинуть группу", status=502)
     logger.info("Group left from Mini App", extra={"chat_id": chat_id, "admin_id": request["user_id"]})
     return web.json_response({"left": True})
+
+
+async def _initiative_json(service, chat_id: int, lang: str) -> Dict[str, Any]:
+    status = await service.status(chat_id)
+    return {"enabled": status["enabled"], "lines": initiative_status_lines(status, lang)}
+
+
+async def get_group_initiative(request: web.Request) -> web.Response:
+    chat_id, group = await _group_or_error(request)
+    if chat_id is None:
+        return group
+    service = _deps(request).get("initiative_service")
+    if service is None:
+        return _fail(request, "Инициатива недоступна", status=404)
+    return web.json_response(await _initiative_json(service, chat_id, _lang(request)))
+
+
+async def run_group_initiative(request: web.Request) -> web.Response:
+    """"Write now": one attempt without the checks; waits for the model."""
+    chat_id, group = await _group_or_error(request)
+    if chat_id is None:
+        return group
+    deps = _deps(request)
+    service = deps.get("initiative_service")
+    if service is None:
+        return _fail(request, "Инициатива недоступна", status=404)
+    lang = _lang(request)
+    try:
+        result = await service.run(chat_id, force=True)
+    except Exception as e:
+        logger.error(f"Initiative run failed in {chat_id}: {e}", exc_info=True)
+        return _fail(request, "Не удалось, подробности в логах.", status=502)
+    logger.info(
+        "Initiative started from Mini App",
+        extra={"chat_id": chat_id, "result": result.code, "admin_id": request["user_id"]},
+    )
+    data = await _initiative_json(service, chat_id, lang)
+    data.update({
+        "sent": result.sent,
+        "message": run_result_text(
+            result.code, bool(getattr(deps.get("config"), "debug_mode", False)), lang,
+        ),
+    })
+    return web.json_response(data)
+
+
+async def get_initiative_log(request: web.Request) -> web.Response:
+    """Latest initiative attempts: ?chat_id= one group, without it all groups."""
+    deps = _deps(request)
+    service = deps.get("initiative_service")
+    if service is None:
+        return _fail(request, "Инициатива недоступна", status=404)
+    raw = request.query.get("chat_id", "").strip()
+    try:
+        chat_id = int(raw) if raw else None
+    except ValueError:
+        return _fail(request, "Некорректный chat_id")
+    items = await load_history(service, deps["admin_service"], chat_id, _lang(request), limit=30)
+    return web.json_response({"chat_id": chat_id, "items": items})
 
 
 async def clear_sticker_cache(request: web.Request) -> web.Response:
@@ -726,6 +788,9 @@ def create_webapp(deps: Dict[str, Any]) -> web.Application:
     app.router.add_get("/api/groups", get_groups)
     app.router.add_post("/api/groups/{chat_id}/toggle", toggle_group)
     app.router.add_post("/api/groups/{chat_id}/leave", leave_group_handler)
+    app.router.add_get("/api/groups/{chat_id}/initiative", get_group_initiative)
+    app.router.add_post("/api/groups/{chat_id}/initiative", run_group_initiative)
+    app.router.add_get("/api/initiative/log", get_initiative_log)
     app.router.add_get("/api/groups/{chat_id}/settings", get_group_settings)
     app.router.add_post("/api/groups/{chat_id}/settings_reset", reset_group_settings)
     app.router.add_post("/api/groups/{chat_id}/settings/{key}", set_group_setting)

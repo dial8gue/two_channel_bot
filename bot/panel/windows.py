@@ -23,6 +23,9 @@ from aiogram_dialog.widgets.text import Format
 
 from bot.analysis_sender import start_analysis_in_background
 from bot.group_actions import leave_group
+from bot.initiative_text import (
+    history_html, load_history, run_result_text, status_lines as initiative_status_lines,
+)
 from bot.panel.states import Panel
 from bot.panel.widgets import (
     DANGER, PRIMARY, STYLE_BY_ITEM, SUCCESS, OptionSelect, Tr, esc, panel_lang, short,
@@ -316,6 +319,8 @@ async def section_getter(dialog_manager: DialogManager, settings_service, thread
         "is_data": chat_id is None and section.id == "data",
         "is_threads": is_threads,
         "is_guest": chat_id is None and section.id == "guest",
+        "is_initiative": section.id == "initiative"
+        and "initiative_service" in dialog_manager.middleware_data,
         "back_text": _scope_back_text(dialog_manager, chat_id),
     }
 
@@ -717,6 +722,19 @@ async def on_group_selected(callback: CallbackQuery, widget, manager: DialogMana
     await manager.switch_to(Panel.group)
 
 
+async def _initiative_block(dialog_manager: DialogManager, chat_id: int, lang: str) -> str:
+    """Schedule of the bot's own messages in the group card ("" without the service)."""
+    service = dialog_manager.middleware_data.get("initiative_service")
+    if service is None:
+        return ""
+    try:
+        status = await service.status(chat_id)
+    except Exception as e:
+        logger.warning(f"Failed to read the initiative status of {chat_id}: {e}")
+        return ""
+    return "\n\n" + "\n".join(esc(line) for line in initiative_status_lines(status, lang))
+
+
 async def group_getter(dialog_manager: DialogManager, admin_service, message_service,
                        settings_service, **_):
     lang = panel_lang(dialog_manager)
@@ -725,7 +743,7 @@ async def group_getter(dialog_manager: DialogManager, admin_service, message_ser
     if group is None:
         return {
             "text": tr("Группа не найдена.", lang) + _pop_flash(dialog_manager),
-            "found": False, "toggle_text": "", "toggle_style": None,
+            "found": False, "toggle_text": "", "toggle_style": None, "can_initiate": False,
         }
     chats = await message_service.get_available_chats()
     count = next((c["message_count"] for c in chats if c["chat_id"] == chat_id), 0)
@@ -745,10 +763,11 @@ async def group_getter(dialog_manager: DialogManager, admin_service, message_ser
         lang,
         chat_id=chat_id, status=status, count=count, added=added,
         own=own if own else tr("нет, всё как в глобальных", lang),
-    ) + _pop_flash(dialog_manager)
+    ) + await _initiative_block(dialog_manager, chat_id, lang) + _pop_flash(dialog_manager)
     return {
         "text": text,
         "found": True,
+        "can_initiate": "initiative_service" in dialog_manager.middleware_data,
         "toggle_text": tr("✅ Разрешить группу", lang) if is_pending
         else tr("⏸ Выключить бота", lang) if group.is_enabled else tr("▶️ Включить бота", lang),
         "toggle_style": "danger" if group.is_enabled else "success",
@@ -764,6 +783,61 @@ async def on_group_toggle(callback: CallbackQuery, button: Button, manager: Dial
     await callback.answer(
         _t(manager, "Бот выключен в группе") if enabled else _t(manager, "Бот включён в группе")
     )
+
+
+async def on_group_initiative(callback: CallbackQuery, button: Button, manager: DialogManager):
+    """"Write now": one initiative attempt without the checks."""
+    chat_id = manager.dialog_data["chat_id"]
+    await callback.answer(_t(manager, "⏳ Пишу сообщение…"))
+    try:
+        result = await _data(manager, "initiative_service").run(chat_id, force=True)
+        text = run_result_text(result.code, bool(_data(manager, "config").debug_mode),
+                               panel_lang(manager))
+        _set_flash(manager, esc(text))
+    except Exception as e:
+        logger.error(f"Initiative run failed in {chat_id}: {e}", exc_info=True)
+        _set_flash(manager, _err(_t(manager, "Не удалось, подробности в логах.")))
+
+
+async def _open_initiative_log(manager: DialogManager, chat_id: Optional[int], back: str) -> None:
+    manager.dialog_data["log_chat"] = chat_id
+    manager.dialog_data["log_back"] = back
+    await manager.switch_to(Panel.initiative_log)
+
+
+async def on_group_initiative_log(callback: CallbackQuery, button: Button, manager: DialogManager):
+    await _open_initiative_log(manager, manager.dialog_data["chat_id"], Panel.group.state)
+
+
+async def on_section_initiative_log(callback: CallbackQuery, button: Button,
+                                    manager: DialogManager):
+    await _open_initiative_log(manager, _scope(manager), Panel.section.state)
+
+
+async def on_initiative_log_back(callback: CallbackQuery, button: Button, manager: DialogManager):
+    back = manager.dialog_data.pop("log_back", Panel.main.state)
+    manager.dialog_data.pop("log_chat", None)
+    target = {Panel.group.state: Panel.group, Panel.section.state: Panel.section}
+    await manager.switch_to(target.get(back, Panel.main))
+
+
+async def initiative_log_getter(dialog_manager: DialogManager, admin_service, **_):
+    lang = panel_lang(dialog_manager)
+    chat_id = dialog_manager.dialog_data.get("log_chat")
+    service = dialog_manager.middleware_data.get("initiative_service")
+    if chat_id is None:
+        title = tr("📜 <b>Последние инициативы</b> · все группы", lang)
+    else:
+        group = await admin_service.get_group(chat_id)
+        name = group.title if group else str(chat_id)
+        title = tr("📜 <b>Инициативы «{title}»</b>", lang, title=esc(name))
+    if service is None:
+        body = esc(tr("Инициатива недоступна", lang))
+    else:
+        body = history_html(await load_history(service, admin_service, chat_id, lang), lang)
+    return {"text": f"{title}\n\n{body}" + _pop_flash(dialog_manager),
+            "back_text": tr("⬅️ К группе", lang) if dialog_manager.dialog_data.get("log_back")
+            == Panel.group.state else tr("⬅️ Назад", lang)}
 
 
 async def on_group_analyze(callback: CallbackQuery, button: Button, manager: DialogManager):
@@ -1365,8 +1439,15 @@ def create_panel_dialog() -> Dialog:
                      when=F["is_threads"]),
             Button(Tr("🎛️ Профиль Guest Mode"), id="guest_profile", on_click=on_guest_profile,
                    when=F["is_guest"], style=PRIMARY),
+            Button(Tr("📜 Последние инициативы"), id="init_log", on_click=on_section_initiative_log,
+                   when=F["is_initiative"]),
             Button(Format("{back_text}"), id="sec_back", on_click=on_section_back),
             state=Panel.section, getter=section_getter,
+        ),
+        _window(
+            Button(Tr("🔄 Обновить"), id="init_log_refresh"),
+            Button(Format("{back_text}"), id="init_log_back", on_click=on_initiative_log_back),
+            state=Panel.initiative_log, getter=initiative_log_getter,
         ),
         _window(
             Group(
@@ -1434,6 +1515,11 @@ def create_panel_dialog() -> Dialog:
                 ),
             ),
             Button(Tr("📊 Анализ группы"), id="grp_an", on_click=on_group_analyze, when=F["found"]),
+            Row(
+                Button(Tr("💭 Написать сейчас"), id="grp_init", on_click=on_group_initiative),
+                Button(Tr("📜 Инициативы"), id="grp_init_log", on_click=on_group_initiative_log),
+                when=F["found"] & F["can_initiate"],
+            ),
             Button(Tr("🎛️ Настройки группы"), id="grp_settings", on_click=on_group_settings,
                    when=F["found"], style=PRIMARY),
             SwitchTo(Tr("🚪 Покинуть группу"), id="grp_leave", state=Panel.group_leave,

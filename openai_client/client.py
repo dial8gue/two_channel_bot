@@ -28,6 +28,11 @@ from .prompts import (
     build_thread_system_prompt,
     build_summary_user_prompt,
     build_thread_summary_block,
+    build_initiative_system_prompt,
+    build_initiative_user_prompt,
+    INITIATIVE_POST,
+    INITIATIVE_REPLY,
+    INITIATIVE_SKIP,
     CHAT_SUMMARY_SYSTEM_PROMPT,
     THREAD_SUMMARY_SYSTEM_PROMPT,
     THREAD_TITLE_SYSTEM_PROMPT,
@@ -113,6 +118,8 @@ class OpenAIClient:
         self.persona = self._normalize_persona(persona)
         self.analysis_persona = self._normalize_persona(analysis_persona, DEFAULT_ANALYSIS_PERSONA)
         self.simple_persona = self._normalize_persona(simple_persona, "")
+        # Persona of the messages the bot writes on its own ("" = the main persona)
+        self.initiative_persona = ""
         self.providers: list = self._normalize_providers(providers)
         logger.info(
             "OpenAI client initialized",
@@ -373,6 +380,15 @@ class OpenAIClient:
         """Return the persona of general questions ("" = the main persona)."""
         return self.simple_persona
 
+    def set_initiative_persona(self, value: Optional[str]) -> None:
+        """Change the persona of the bot's own messages. None/empty = the main persona."""
+        self.initiative_persona = self._normalize_persona(value, "")
+        logger.info("initiative persona changed", extra={"length": len(self.initiative_persona)})
+
+    def get_initiative_persona(self) -> str:
+        """Return the persona of the bot's own messages ("" = the main persona)."""
+        return self.initiative_persona
+
     def set_vision_max_tokens(self, value: int) -> None:
         """Change max_tokens used for vision image descriptions."""
         if value <= 0:
@@ -497,6 +513,7 @@ class OpenAIClient:
         "persona": "persona",
         "analysis_persona": "analysis_persona",
         "simple_persona": "simple_persona",
+        "initiative_persona": "initiative_persona",
         # Connection: requests of the scope go through its own AsyncOpenAI client
         "openai_api_key": "_api_key",
         "openai_base_url": "_base_url",
@@ -528,7 +545,7 @@ class OpenAIClient:
                 value = self._normalize_persona(value)
             elif attr == "analysis_persona":
                 value = self._normalize_persona(value, DEFAULT_ANALYSIS_PERSONA)
-            elif attr == "simple_persona":
+            elif attr in ("simple_persona", "initiative_persona"):
                 value = self._normalize_persona(value, "")
             elif attr == "_base_url":
                 # "" = the standard OpenAI endpoint, like the global setting
@@ -539,9 +556,11 @@ class OpenAIClient:
         # General questions without their own persona use the main one. The
         # closer value wins: the scope's own main persona beats the global
         # persona of general questions.
-        own_simple = bool(values.get("simple_persona")) and "simple_persona" in (overrides or {})
-        if not own_simple and ("persona" in (overrides or {}) or not values.get("simple_persona")):
-            values["simple_persona"] = values["persona"]
+        # The persona of the bot's own messages follows the same rule.
+        for attr in ("simple_persona", "initiative_persona"):
+            own = bool(values.get(attr)) and attr in (overrides or {})
+            if not own and ("persona" in (overrides or {}) or not values.get(attr)):
+                values[attr] = values["persona"]
         return SimpleNamespace(**values)
 
     def _client_for(self, settings=None):
@@ -1580,6 +1599,173 @@ class OpenAIClient:
             raise OpenAIClientError(f"Ошибка API: {str(e)}") from e
         except Exception as e:
             logger.error("Unexpected error while answering in thread", exc_info=True)
+            raise OpenAIClientError(f"Ошибка: {str(e)}") from e
+
+    # ------------------------------------------------------------------ #
+    # Initiative: messages the bot writes into a group on its own        #
+    # ------------------------------------------------------------------ #
+
+    # Longest text the bot posts on its own (a Telegram message is max 4096)
+    MAX_INITIATIVE_LENGTH = 3500
+
+    def _format_numbered_messages(
+        self,
+        messages: List[MessageModel],
+        reply_authors: Optional[Dict[int, tuple]] = None,
+    ) -> str:
+        """Chat log lines "#<message_id> [time] author (в ответ на X): text"."""
+        ordered = sorted(messages, key=lambda m: (m.timestamp, m.id or 0))
+        by_id = {(m.chat_id, m.message_id): m for m in ordered}
+        lines = []
+        for msg in ordered:
+            stamp = format_datetime(msg.timestamp, self.timezone)
+            reply = self._build_reply_suffix(msg, by_id, reply_authors)
+            lines.append(f"#{msg.message_id} [{stamp}] {self._author_label(msg)}{reply}: {msg.text}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def parse_initiative_answer(content: Optional[str]) -> Optional[Dict[str, Any]]:
+        """
+        Decision of the model: {"action": "reply" | "post" | "skip",
+        "reply_to": int | None, "text": str, "score": float 0-10 | None,
+        "reason": str}; None when nothing usable came back.
+
+        Models sometimes ignore the JSON format: a plain text answer is taken
+        as a post, a bare "skip" as skip.
+        """
+        import json
+
+        text = (content or "").strip()
+        if not text:
+            return None
+        fenced = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL | re.IGNORECASE)
+        if fenced:
+            text = fenced.group(1).strip()
+        if text.strip("\"'. ").lower() in (INITIATIVE_SKIP, "пропуск", "молчу"):
+            return {"action": INITIATIVE_SKIP, "reply_to": None, "text": "",
+                    "score": None, "reason": ""}
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end <= start:
+            return {"action": INITIATIVE_POST, "reply_to": None, "text": text,
+                    "score": None, "reason": ""}
+        try:
+            data = json.loads(text[start:end + 1])
+        except ValueError:
+            logger.warning("Initiative answer is not valid JSON", extra={"answer": text[:200]})
+            return None
+        if not isinstance(data, dict):
+            return None
+        action = str(data.get("action") or "").strip().lower()
+        if action not in (INITIATIVE_REPLY, INITIATIVE_POST, INITIATIVE_SKIP):
+            action = INITIATIVE_REPLY if data.get("reply_to") else INITIATIVE_POST
+        reply_to = None
+        match = re.search(r"\d+", str(data.get("reply_to") or ""))
+        if match:
+            reply_to = int(match.group(0))
+        message = data.get("text")
+        message = message.strip() if isinstance(message, str) else ""
+        if action != INITIATIVE_SKIP and not message:
+            return None
+        score = None
+        match = re.search(r"\d+(?:[.,]\d+)?", str(data.get("score") if data.get("score") is not None else ""))
+        if match:
+            score = max(0.0, min(10.0, float(match.group(0).replace(",", "."))))
+        reason = data.get("reason")
+        reason = reason.strip()[:300] if isinstance(reason, str) else ""
+        return {"action": action, "reply_to": reply_to, "text": message,
+                "score": score, "reason": reason}
+
+    async def write_initiative(
+        self,
+        messages: List[MessageModel],
+        action: str,
+        allow_skip: bool = True,
+        model: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        timezone: Optional[str] = None,
+        chat_summary: Optional[str] = None,
+        genders: Optional[Dict[str, str]] = None,
+        aliases: Optional[Dict[str, List[str]]] = None,
+        reply_authors: Optional[Dict[int, tuple]] = None,
+        overrides: Optional[Mapping[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Ask the model for a message the bot writes into the chat on its own.
+
+        Args:
+            messages: Last messages of the chat (the log the model sees)
+            action: Wanted kind of message: INITIATIVE_REPLY or INITIATIVE_POST
+            allow_skip: Whether the model may choose to stay silent
+            model: Model of the bot's own messages; empty = the main model
+            max_tokens / temperature: None = as in answers (inline_*)
+            timezone: Time zone of "now" in the prompt; None = the client's
+            chat_summary: Summary of the earlier chat (chat memory), if any
+            overrides: Settings of the group (see ``effective``)
+
+        Returns:
+            Decision from ``parse_initiative_answer`` plus "tokens"; None when
+            the model gave nothing usable.
+
+        Raises:
+            OpenAIClientError: On API errors
+        """
+        try:
+            s = self.effective(overrides)
+            now = format_datetime(datetime.now().astimezone(), timezone or self.timezone,
+                                  "%Y-%m-%d %H:%M")
+            prompt = build_initiative_user_prompt(
+                self._format_numbered_messages(messages, reply_authors),
+                action, now, allow_skip=allow_skip, chat_summary=chat_summary,
+                genders_block=build_genders_block(genders),
+                aliases_block=build_aliases_block(aliases),
+            )
+            request_kwargs = {
+                "model": model or s.model,
+                "messages": [
+                    {"role": "system",
+                     "content": build_initiative_system_prompt(s.initiative_persona, allow_skip)},
+                    {"role": "user", "content": prompt},
+                ],
+                "max_tokens": int(max_tokens or s.inline_max_tokens),
+                "temperature": s.inline_temperature if temperature is None else float(temperature),
+            }
+            # Provider routing belongs to the main model only
+            request_kwargs.update(self._extra_body_kwargs(
+                s.inline_reasoning_effort, providers=[] if model else s.providers,
+            ))
+            logger.info(
+                "Sending initiative request to OpenAI",
+                extra={"messages": len(messages), "action": action,
+                       "model": request_kwargs["model"], "allow_skip": allow_skip},
+            )
+            response, content = await self._create_main_completion(
+                "write_initiative", request_kwargs, s.inline_reasoning_effort,
+                client=self._client_for(s),
+            )
+            decision = self.parse_initiative_answer(content)
+            if decision is None:
+                return None
+            text = decision["text"]
+            if text:
+                text = MessageFormatter.escape_usernames_markdown(text)
+                if len(text) > self.MAX_INITIATIVE_LENGTH:
+                    text = text[:self.MAX_INITIATIVE_LENGTH].rstrip() + "…"
+            usage = getattr(response, "usage", None)
+            tokens = getattr(usage, "total_tokens", 0) or 0
+            return {**decision, "text": text, "tokens": tokens if isinstance(tokens, int) else 0}
+
+        except RateLimitError as e:
+            logger.error("OpenAI rate limit exceeded", exc_info=True)
+            raise OpenAIClientError("Превышен лимит запросов. Попробуй позже.") from e
+        except APIConnectionError as e:
+            logger.error("OpenAI API connection error", exc_info=True)
+            raise OpenAIClientError("Не удалось подключиться к API.") from e
+        except OpenAIAPIError as e:
+            logger.error("OpenAI API error", exc_info=True)
+            raise OpenAIClientError(f"Ошибка API: {str(e)}") from e
+        except Exception as e:
+            logger.error("Unexpected error while writing an initiative message", exc_info=True)
             raise OpenAIClientError(f"Ошибка: {str(e)}") from e
 
     # ------------------------------------------------------------------ #

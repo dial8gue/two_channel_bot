@@ -40,11 +40,15 @@ PY_FILES = [
     "bot/panel/broadcast_windows.py",
     "bot/broadcast_sender.py",
     "bot/thread_users_text.py",
+    "bot/initiative_text.py",
+    "bot/initiative_sender.py",
 ]
 # Files where every Russian literal must go through translation
 STRICT_PY_FILES = [
     "bot/panel/windows.py",
     "bot/thread_users_text.py",
+    "bot/initiative_text.py",
+    "bot/initiative_sender.py",
     "bot/panel/broadcast_windows.py",
     "bot/broadcast_sender.py",
     "bot/panel/router.py",

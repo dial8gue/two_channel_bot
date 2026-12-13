@@ -31,6 +31,7 @@ class Panel(StatesGroup):
     broadcast_card = State()
     broadcast_delete = State()
     plugins = State()
+    initiative_log = State()
 
 
 # Windows that wait for a message from the admin

@@ -30,6 +30,9 @@ from database.thread_repository import ThreadRepository, ThreadUserRepository
 from database.broadcast_repository import BroadcastRepository, PrivateUserRepository
 from database.summary_repository import ChatSummaryRepository
 from services.chat_summary_service import ChatSummaryService
+from services.initiative_service import InitiativeService
+from database.initiative_repository import InitiativeRepository
+from bot.initiative_sender import create_initiative_sender
 from services.thread_service import ThreadService
 from services.broadcast_service import BroadcastService
 from services.message_service import MessageService
@@ -224,6 +227,23 @@ async def main() -> None:
         analysis_service.chat_summary_service = ChatSummaryService(
             ChatSummaryRepository(db_connection), openai_client, config
         )
+
+        async def initiative_chats():
+            """Groups where the bot works: enabled and not waiting for approval."""
+            groups = await admin_service.get_all_groups()
+            pending = await admin_service.pending_group_ids()
+            return [g.chat_id for g in groups if g.is_enabled and g.chat_id not in pending]
+
+        # Initiative: the bot's own messages in groups (off by default)
+        initiative_service = InitiativeService(
+            InitiativeRepository(db_connection),
+            message_repository,
+            openai_client,
+            analysis_service,
+            config,
+            overrides_provider=settings_service.group_overrides,
+            active_chats=initiative_chats,
+        )
         
         logger.info("Initializing bot and dispatcher...")
         bot = Bot(
@@ -240,6 +260,9 @@ async def main() -> None:
         # Bot id comes from the token: the bot's saved answers are labelled in prompts
         openai_client.bot_user_id = bot.id
         people_service.excluded_user_ids.add(bot.id)
+        initiative_service.sender = create_initiative_sender(
+            bot, config, settings_service, admin_service
+        )
         
         # The admin panel is one per private chat, not one per topic
         dp = Dispatcher(storage=SharedTopicStorage(MemoryStorage()))
@@ -300,6 +323,7 @@ async def main() -> None:
         dp['people_service'] = people_service
         dp['thread_service'] = thread_service
         dp['broadcast_service'] = broadcast_service
+        dp['initiative_service'] = initiative_service
         dp['openai_client'] = openai_client
         dp['debounce_manager'] = debounce_manager
         dp['config'] = config
@@ -376,6 +400,7 @@ async def main() -> None:
                     "people_service": people_service,
                     "thread_service": thread_service,
                     "broadcast_service": broadcast_service,
+                    "initiative_service": initiative_service,
                 },
                 host=config.webapp_host,
                 port=config.webapp_port,
@@ -390,6 +415,7 @@ async def main() -> None:
         logger.info("Starting bot polling...")
         logger.info("=" * 50)
         
+        initiative_task = asyncio.create_task(initiative_service.run_forever())
         try:
             await dp.start_polling(
                 bot,
@@ -398,6 +424,8 @@ async def main() -> None:
             )
         finally:
             logger.info("Shutting down bot...")
+            initiative_task.cancel()
+            await initiative_service.stop()
             if webapp_runner is not None:
                 await webapp_runner.cleanup()
             for context in plugin_contexts:
