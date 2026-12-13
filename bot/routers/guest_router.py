@@ -34,6 +34,7 @@ from aiogram.types import (
 from config.settings import Config
 from openai_client.client import OpenAIClient, OpenAIClientError
 from services.admin_service import AdminService
+from services.settings_service import GUEST_SCOPE
 from utils.debounce_manager import DebounceManager
 from utils.message_formatter import MessageFormatter
 from utils.user_display import get_user_display_name
@@ -63,14 +64,22 @@ def _strip_bot_mention(text: str, bot_username: str) -> str:
     return re.sub(pattern, "", text, flags=re.IGNORECASE).strip()
 
 
+def _guest_overrides(settings_service) -> dict:
+    """Settings of the Guest Mode profile on top of the global ones ({} = none)."""
+    if settings_service is None:
+        return {}
+    overrides = settings_service.group_overrides(GUEST_SCOPE)
+    return overrides if isinstance(overrides, dict) else {}
+
+
 async def _describe_image_if_any(
-    message: Message, openai_client: OpenAIClient
+    message: Message, openai_client: OpenAIClient, overrides: Optional[dict] = None
 ) -> Optional[str]:
     """
     Download and describe an image attached to the guest query or to the
     replied message. Returns description text or None.
     """
-    if not openai_client.vision_enabled:
+    if not (overrides or {}).get("vision_enabled", openai_client.vision_enabled):
         return None
 
     photo_message: Optional[Message] = None
@@ -94,7 +103,9 @@ async def _describe_image_if_any(
         )
         buf = BytesIO()
         await message.bot.download(photo, destination=buf)
-        return await openai_client.describe_image(buf.getvalue())
+        # Keep the call identical to the global one when the profile is empty
+        extra = {"overrides": overrides} if overrides else {}
+        return await openai_client.describe_image(buf.getvalue(), **extra)
     except OpenAIClientError as e:
         logger.warning(f"Guest: failed to describe image: {e}")
         return None
@@ -306,7 +317,8 @@ def create_guest_router(config: Config) -> Router:
             # 4) Optional image description (vision).
             #    Works for photos in the current message *and* in the
             #    replied-to message.
-            image_description = await _describe_image_if_any(message, openai_client)
+            overrides = _guest_overrides(settings_service)
+            image_description = await _describe_image_if_any(message, openai_client, overrides)
 
             # 5) Extract the text of the replied-to message, if any.
             #    Telegram includes reply_to_message in guest_message updates
@@ -344,7 +356,13 @@ def create_guest_router(config: Config) -> Router:
 
             # 7) Ask the model. Guest mode has no chat history, so use the
             # "simple" codepath that doesn't require MessageModel context.
-            answer = await openai_client.answer_question_simple(full_question)
+            # The Guest Mode profile (models, connection, persona...) applies here.
+            if overrides:
+                answer = await openai_client.answer_question_simple(
+                    full_question, overrides=overrides
+                )
+            else:
+                answer = await openai_client.answer_question_simple(full_question)
 
             # 8) Reply via the dedicated guest method.
             await _safe_answer_guest(message, answer)

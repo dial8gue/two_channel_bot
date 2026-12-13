@@ -465,7 +465,14 @@ class OpenAIClient:
         "web_search_max_total_results": "web_search_max_total_results",
         "web_search_context_size": "web_search_context_size",
         "persona": "persona",
+        # Connection: requests of the scope go through its own AsyncOpenAI client
+        "openai_api_key": "_api_key",
+        "openai_base_url": "_base_url",
+        "openrouter_providers": "providers",
     }
+
+    # AsyncOpenAI clients of scopes with their own connection, by (api_key, base_url)
+    MAX_SCOPE_CLIENTS = 32
 
     def effective(self, overrides: Optional[Mapping[str, Any]] = None) -> SimpleNamespace:
         """
@@ -487,12 +494,49 @@ class OpenAIClient:
                 value = self._normalize_reasoning_effort(value)
             elif attr == "persona":
                 value = self._normalize_persona(value)
+            elif attr == "_base_url":
+                # "" = the standard OpenAI endpoint, like the global setting
+                value = (value or "").strip() or None
+            elif attr == "providers":
+                value = self._normalize_providers(value)
             values[attr] = value
         return SimpleNamespace(**values)
 
-    def _provider_body(self) -> dict:
-        """Return OpenRouter ``provider`` routing object, or {} when no providers are set."""
-        providers = getattr(self, "providers", None)
+    def _client_for(self, settings=None):
+        """
+        AsyncOpenAI client for the connection of ``settings`` (result of ``effective``).
+
+        The client's own connection uses ``self.client``; a scope with its own
+        API key or base URL gets a cached client of its own.
+        """
+        if settings is None:
+            return self.client
+        own = (getattr(self, "_api_key", None), getattr(self, "_base_url", None))
+        wanted = (getattr(settings, "_api_key", own[0]), getattr(settings, "_base_url", own[1]))
+        if wanted == own:
+            return self.client
+        cache = self.__dict__.setdefault("_scope_clients", {})
+        client = cache.get(wanted)
+        if client is None:
+            if len(cache) >= self.MAX_SCOPE_CLIENTS:
+                cache.clear()
+            client = self._build_client(*wanted)
+            cache[wanted] = client
+            logger.info(
+                "OpenAI client built for a scope connection",
+                extra={"api_key": self.mask_api_key(wanted[0]), "base_url": wanted[1] or "default"},
+            )
+        return client
+
+    def _provider_body(self, providers: Optional[list] = None) -> dict:
+        """
+        Return OpenRouter ``provider`` routing object, or {} when no providers are set.
+
+        Args:
+            providers: Providers of a scope (see ``effective``); None = the client's
+        """
+        if providers is None:
+            providers = getattr(self, "providers", None)
         if not providers or not isinstance(providers, list):
             return {}
         return {"provider": {"only": list(providers)}}
@@ -501,6 +545,7 @@ class OpenAIClient:
         self,
         reasoning_effort: Optional[str],
         web_tool: Optional[dict] = None,
+        providers: Optional[list] = None,
     ) -> dict:
         """
         Build ``extra_body`` kwargs for chat.completions.create.
@@ -508,13 +553,14 @@ class OpenAIClient:
         Merges the OpenRouter web search tool and the ``reasoning`` parameter
         so they do not overwrite each other. Returns an empty dict when there is
         nothing to send, which keeps requests identical to the previous behaviour.
+        ``providers`` are the providers of a scope; None = the client's.
         """
         body: dict = {}
         if web_tool is not None:
             body["tools"] = [web_tool]
         if reasoning_effort:
             body["reasoning"] = {"effort": reasoning_effort}
-        body.update(self._provider_body())
+        body.update(self._provider_body(providers))
         return {"extra_body": body} if body else {}
 
     # ------------------------------------------------------------------ #
@@ -841,6 +887,7 @@ class OpenAIClient:
         method: str,
         request_kwargs: dict,
         reasoning_effort: Optional[str],
+        client=None,
     ) -> tuple:
         """
         Call the main model and retry once with reasoning disabled when the
@@ -852,11 +899,15 @@ class OpenAIClient:
         ``reasoning_effort`` is the effort the request was built with; when it
         is already "none" a retry would be identical and is skipped.
 
+        ``client`` is the AsyncOpenAI client of the scope (see ``_client_for``);
+        None = ``self.client``.
+
         Returns:
             (response, content). ``content`` is None when no usable answer
             was produced; ``response`` is the last response received.
         """
-        response = await self.client.chat.completions.create(**request_kwargs)
+        api = client or self.client
+        response = await api.chat.completions.create(**request_kwargs)
         content, finish_reason, is_bad = self._answer_status(response)
         logger.info(f"{method} response: {self._response_diagnostics(response)}")
         if not is_bad:
@@ -879,7 +930,7 @@ class OpenAIClient:
         extra_body["reasoning"] = {"effort": "none"}
         retry_kwargs["extra_body"] = extra_body
 
-        retry = await self.client.chat.completions.create(**retry_kwargs)
+        retry = await api.chat.completions.create(**retry_kwargs)
         retry_content, retry_finish, retry_bad = self._answer_status(retry)
         logger.info(f"{method} retry response: {self._response_diagnostics(retry)}")
         if not retry_bad:
@@ -947,8 +998,8 @@ class OpenAIClient:
                 ],
                 max_tokens=s.max_tokens,
                 temperature=s.temperature,
-                **self._extra_body_kwargs(s.reasoning_effort)
-            ), s.reasoning_effort)
+                **self._extra_body_kwargs(s.reasoning_effort, providers=s.providers)
+            ), s.reasoning_effort, client=self._client_for(s))
             
             # Post-process: escape underscores in @username mentions
             if analysis:
@@ -1059,7 +1110,7 @@ class OpenAIClient:
         return "\n".join(message_lines)
     
     async def _needs_chat_context(
-        self, question: str, has_reply: bool, model: Optional[str] = None
+        self, question: str, has_reply: bool, model: Optional[str] = None, client=None
     ) -> bool:
         """
         Determine if chat context is needed to answer the question.
@@ -1068,6 +1119,7 @@ class OpenAIClient:
             question: User's question
             has_reply: Whether there is a quoted message
             model: Classifier model of the group; None = client's classifier_model
+            client: AsyncOpenAI client of the group's connection; None = ``self.client``
             
         Returns:
             True if question is chat-related, False if general question
@@ -1076,7 +1128,7 @@ class OpenAIClient:
             return True
         
         try:
-            response = await self.client.chat.completions.create(
+            response = await (client or self.client).chat.completions.create(
                 model=model or self.classifier_model,
                 messages=[
                     {"role": "system", "content": QUESTION_CLASSIFIER_SYSTEM_PROMPT},
@@ -1148,7 +1200,8 @@ class OpenAIClient:
         try:
             s = self.effective(overrides)
             needs_context = await self._needs_chat_context(
-                question, reply_context is not None, model=s.classifier_model
+                question, reply_context is not None, model=s.classifier_model,
+                client=self._client_for(s),
             )
             
             if not needs_context and not image_description:
@@ -1209,8 +1262,8 @@ class OpenAIClient:
                 ],
                 max_tokens=s.inline_max_tokens,
                 temperature=s.inline_temperature,
-                **self._extra_body_kwargs(s.inline_reasoning_effort)
-            ), s.inline_reasoning_effort)
+                **self._extra_body_kwargs(s.inline_reasoning_effort, providers=s.providers)
+            ), s.inline_reasoning_effort, client=self._client_for(s))
             
             # Post-process: escape underscores in @username mentions
             if answer:
@@ -1366,12 +1419,14 @@ class OpenAIClient:
             }
             request_kwargs.update(
                 self._extra_body_kwargs(
-                    s.inline_reasoning_effort, self._build_web_search_tool(s)
+                    s.inline_reasoning_effort, self._build_web_search_tool(s),
+                    providers=s.providers,
                 )
             )
             
             response, answer = await self._create_main_completion(
-                "answer_question_simple", request_kwargs, s.inline_reasoning_effort
+                "answer_question_simple", request_kwargs, s.inline_reasoning_effort,
+                client=self._client_for(s),
             )
             
             logger.info(
@@ -1448,7 +1503,8 @@ class OpenAIClient:
             }
             request_kwargs.update(
                 self._extra_body_kwargs(
-                    s.inline_reasoning_effort, self._build_web_search_tool(s)
+                    s.inline_reasoning_effort, self._build_web_search_tool(s),
+                    providers=s.providers,
                 )
             )
             logger.info(
@@ -1457,7 +1513,8 @@ class OpenAIClient:
                        "web_search_enabled": s.web_search_enabled},
             )
             response, answer = await self._create_main_completion(
-                "answer_in_thread", request_kwargs, s.inline_reasoning_effort
+                "answer_in_thread", request_kwargs, s.inline_reasoning_effort,
+                client=self._client_for(s),
             )
             usage = getattr(response, "usage", None)
             tokens = getattr(usage, "total_tokens", 0) or 0
@@ -1556,10 +1613,12 @@ class OpenAIClient:
                 body["reasoning"] = {"effort": effort}
             if not model:
                 # Provider routing belongs to the main model only
-                body.update(self._provider_body())
+                body.update(self._provider_body(s.providers))
             if body:
                 request_kwargs["extra_body"] = body
-            response, content = await self._create_main_completion(method, request_kwargs, effort)
+            response, content = await self._create_main_completion(
+                method, request_kwargs, effort, client=self._client_for(s)
+            )
             usage = getattr(response, "usage", None)
             tokens = getattr(usage, "total_tokens", 0) or 0
             if not isinstance(tokens, int):
@@ -1631,7 +1690,7 @@ class OpenAIClient:
                 }
             )
             
-            response = await self.client.chat.completions.create(
+            response = await self._client_for(s).chat.completions.create(
                 model=s.vision_model,
                 messages=[
                     {"role": "system", "content": system_prompt or IMAGE_DESCRIPTION_SYSTEM_PROMPT},

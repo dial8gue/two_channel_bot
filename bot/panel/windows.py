@@ -29,7 +29,7 @@ from bot.panel.widgets import (
 )
 from services.settings_service import (
     KIND_BOOL, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
-    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS_BY_ID, THREADS_SCOPE, get_spec, main_sections,
+    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS_BY_ID, GUEST_SCOPE, THREADS_SCOPE, get_spec, main_sections,
     plugin_sections, scope_sections, scope_specs, section_specs,
 )
 from bot.thread_users_text import access_label, default_hint
@@ -93,14 +93,18 @@ def _scope(manager: DialogManager) -> Optional[int]:
 async def _scope_title(manager: DialogManager, chat_id: int) -> str:
     if chat_id == THREADS_SCOPE:
         return _t(manager, "Профиль тредов")
+    if chat_id == GUEST_SCOPE:
+        return _t(manager, "Профиль Guest Mode")
     group = await _data(manager, "admin_service").get_group(chat_id)
     return group.title if group else str(chat_id)
 
 
 async def _scope_label(manager: DialogManager, chat_id: int) -> str:
-    """Line under a setting title: which group (or the threads profile) is edited."""
+    """Line under a setting title: which group (or profile) is edited."""
     if chat_id == THREADS_SCOPE:
         return _t(manager, "<i>Профиль тредов</i>")
+    if chat_id == GUEST_SCOPE:
+        return _t(manager, "<i>Профиль Guest Mode</i>")
     title = esc(await _scope_title(manager, chat_id))
     return _t(manager, "<i>Группа «{title}»</i>", title=title)
 
@@ -113,6 +117,8 @@ def _scope_back_text(manager: DialogManager, chat_id: Optional[int]) -> str:
         return _t(manager, "⬅️ В меню")
     if chat_id == THREADS_SCOPE:
         return _t(manager, "⬅️ Профиль тредов")
+    if chat_id == GUEST_SCOPE:
+        return _t(manager, "⬅️ Профиль Guest Mode")
     return _t(manager, "⬅️ Настройки группы")
 
 
@@ -274,6 +280,8 @@ async def section_getter(dialog_manager: DialogManager, settings_service, thread
         title = f"<b>{esc(section_title)} · {esc(group_title)}</b>"
         if chat_id == THREADS_SCOPE:
             legend = tr("✎ — своё значение тредов, остальное как в глобальных настройках", lang)
+        elif chat_id == GUEST_SCOPE:
+            legend = tr("✎ — своё значение Guest Mode, остальное как в глобальных настройках", lang)
         else:
             legend = tr("✎ — своё значение группы, остальное как в глобальных настройках", lang)
     text = (
@@ -288,12 +296,18 @@ async def section_getter(dialog_manager: DialogManager, settings_service, thread
         "items": items,
         "is_data": chat_id is None and section.id == "data",
         "is_threads": is_threads,
+        "is_guest": chat_id is None and section.id == "guest",
         "back_text": _scope_back_text(dialog_manager, chat_id),
     }
 
 
 async def on_threads_profile(callback: CallbackQuery, button: Button, manager: DialogManager):
     manager.dialog_data[SCOPE_KEY] = THREADS_SCOPE
+    await manager.switch_to(Panel.group_settings)
+
+
+async def on_guest_profile(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data[SCOPE_KEY] = GUEST_SCOPE
     await manager.switch_to(Panel.group_settings)
 
 
@@ -402,6 +416,8 @@ async def on_reset(callback: CallbackQuery, button: Button, manager: DialogManag
             flash = _t(manager, "↩️ Возвращено значение из .env")
         elif chat_id == THREADS_SCOPE:
             flash = _t(manager, "↩️ Треды снова используют глобальное значение")
+        elif chat_id == GUEST_SCOPE:
+            flash = _t(manager, "↩️ Guest Mode снова использует глобальное значение")
         else:
             flash = _t(manager, "↩️ Группа снова использует глобальное значение")
         _set_flash(manager, flash)
@@ -506,7 +522,9 @@ async def persona_getter(dialog_manager: DialogManager, settings_service, **_):
     else:
         group_title = await _scope_title(dialog_manager, chat_id)
         header = tr("🎭 <b>Персона · {title}</b>", lang, title=esc(group_title))
-        own = tr("своя для тредов", lang) if chat_id == THREADS_SCOPE else tr("своя для группы", lang)
+        own = (tr("своя для тредов", lang) if chat_id == THREADS_SCOPE
+               else tr("своя для Guest Mode", lang) if chat_id == GUEST_SCOPE
+               else tr("своя для группы", lang))
         status = own if custom else tr("как в глобальных", lang)
     text = (
         f"{header} "
@@ -544,6 +562,8 @@ async def on_persona_reset(callback: CallbackQuery, button: Button, manager: Dia
             flash = _t(manager, "↩️ Возвращена стандартная персона")
         elif chat_id == THREADS_SCOPE:
             flash = _t(manager, "↩️ Треды снова используют глобальную персону")
+        elif chat_id == GUEST_SCOPE:
+            flash = _t(manager, "↩️ Guest Mode снова использует глобальную персону")
         else:
             flash = _t(manager, "↩️ Группа снова использует глобальную персону")
         _set_flash(manager, flash)
@@ -722,10 +742,17 @@ async def group_settings_getter(dialog_manager: DialogManager, settings_service,
     title = await _scope_title(dialog_manager, chat_id)
     keys = settings_service.overridden_keys(chat_id)
     is_threads = chat_id == THREADS_SCOPE
+    is_guest = chat_id == GUEST_SCOPE
     if is_threads:
         lines = [
             tr("🎛️ <b>Профиль тредов</b>", lang),
-            tr("Модели и параметры ответов в тредах. Что не задано здесь, "
+            tr("Модели, подключение и параметры ответов в тредах. Что не задано здесь, "
+               "берётся из глобальных настроек.", lang),
+        ]
+    elif is_guest:
+        lines = [
+            tr("🎛️ <b>Профиль Guest Mode</b>", lang),
+            tr("Модели, подключение и параметры гостевых ответов. Что не задано здесь, "
                "берётся из глобальных настроек.", lang),
         ]
     else:
@@ -735,7 +762,9 @@ async def group_settings_getter(dialog_manager: DialogManager, settings_service,
                "берётся из глобальных настроек.", lang),
         ]
     if keys:
-        lines.append("\n" + (tr("<b>Своё в тредах</b>", lang) if is_threads else tr("<b>Своё в группе</b>", lang)))
+        lines.append("\n" + (tr("<b>Своё в тредах</b>", lang) if is_threads
+                             else tr("<b>Своё в Guest Mode</b>", lang) if is_guest
+                             else tr("<b>Своё в группе</b>", lang)))
         for key in keys:
             spec = get_spec(key)
             section = SECTIONS_BY_ID[spec.section]
@@ -753,7 +782,8 @@ async def group_settings_getter(dialog_manager: DialogManager, settings_service,
         "text": "\n".join(lines) + _pop_flash(dialog_manager),
         "sections": sections,
         "has_overrides": bool(keys),
-        "back_text": tr("⬅️ Треды", lang) if is_threads else tr("⬅️ К группе", lang),
+        "back_text": tr("⬅️ Треды", lang) if is_threads
+        else tr("⬅️ Guest Mode", lang) if is_guest else tr("⬅️ К группе", lang),
     }
 
 
@@ -768,8 +798,8 @@ async def on_group_section_selected(callback: CallbackQuery, widget, manager: Di
 
 async def on_group_settings_back(callback: CallbackQuery, button: Button, manager: DialogManager):
     scope = manager.dialog_data.pop(SCOPE_KEY, None)
-    if scope == THREADS_SCOPE:
-        manager.dialog_data["section"] = "threads"
+    if scope in (THREADS_SCOPE, GUEST_SCOPE):
+        manager.dialog_data["section"] = "threads" if scope == THREADS_SCOPE else "guest"
         await manager.switch_to(Panel.section)
         return
     await manager.switch_to(Panel.group)
@@ -785,6 +815,15 @@ async def group_settings_reset_getter(dialog_manager: DialogManager, settings_se
             "text": tr(
                 "♻️ <b>Сбросить профиль тредов?</b>\n\n"
                 "Своих значений: {count}. Треды снова будут работать по глобальным настройкам.",
+                lang, count=count,
+            )
+        }
+    if chat_id == GUEST_SCOPE:
+        return {
+            "text": tr(
+                "♻️ <b>Сбросить профиль Guest Mode?</b>\n\n"
+                "Своих значений: {count}. Гостевые ответы снова будут работать "
+                "по глобальным настройкам.",
                 lang, count=count,
             )
         }
@@ -1287,6 +1326,8 @@ def create_panel_dialog() -> Dialog:
                    when=F["is_threads"], style=PRIMARY),
             SwitchTo(Tr("👤 Пользователи тредов"), id="thr_users", state=Panel.thread_users,
                      when=F["is_threads"]),
+            Button(Tr("🎛️ Профиль Guest Mode"), id="guest_profile", on_click=on_guest_profile,
+                   when=F["is_guest"], style=PRIMARY),
             Button(Format("{back_text}"), id="sec_back", on_click=on_section_back),
             state=Panel.section, getter=section_getter,
         ),

@@ -22,7 +22,8 @@ from bot.broadcast_sender import delete_broadcast, start_broadcast
 from bot.group_actions import leave_group
 from services.broadcast_service import AUDIENCES, MAX_TEXT_LENGTH, text_draft
 from services.settings_service import (
-    SECTIONS, SETTINGS_BY_KEY, THREADS_SCOPE, scope_sections, scope_specs, section_specs,
+    GUEST_SCOPE, SECTIONS, SETTINGS_BY_KEY, THREADS_SCOPE, scope_allows, scope_name,
+    scope_sections, scope_specs, section_specs,
 )
 from bot.thread_users_text import access_label, default_hint
 from services.thread_service import ALLOWED, BLOCKED, PENDING, STATUS_DEFAULT, USER_FILTERS
@@ -215,6 +216,9 @@ async def _group_or_error(request: web.Request):
     if chat_id == THREADS_SCOPE:
         # The threads profile shares the group settings API under chat id 0
         return chat_id, SimpleNamespace(title=tr("Профиль тредов", _lang(request)))
+    if chat_id == GUEST_SCOPE:
+        # The Guest Mode profile likewise, under chat id -1
+        return chat_id, SimpleNamespace(title=tr("Профиль Guest Mode", _lang(request)))
     group = await _deps(request)["admin_service"].get_group(chat_id)
     if group is None:
         return None, _fail(request, "Группа не найдена", status=404)
@@ -222,14 +226,14 @@ async def _group_or_error(request: web.Request):
 
 
 def _scope_allows(spec, chat_id: int) -> bool:
-    return spec.per_thread if chat_id == THREADS_SCOPE else spec.per_group
+    return scope_allows(spec, chat_id)
 
 
 def _group_settings_json(settings, chat_id: int, title: str, lang: str) -> Dict[str, Any]:
     return {
         "chat_id": chat_id,
         "title": title,
-        "scope": "threads" if chat_id == THREADS_SCOPE else "group",
+        "scope": scope_name(chat_id),
         "overridden": len(settings.overridden_keys(chat_id)),
         "sections": [
             {

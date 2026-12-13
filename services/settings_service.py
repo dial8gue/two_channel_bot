@@ -9,7 +9,9 @@ admin panel and Mini App, and reset them back to the ``.env`` defaults.
 
 Adding a new setting means adding one ``SettingSpec`` to ``SETTINGS``.
 Settings marked ``per_group`` can also be overridden for a single group;
-a group without an override uses the global value.
+a group without an override uses the global value. ``per_thread`` and
+``per_guest`` settings can be overridden in the threads and Guest Mode
+profiles (stored like groups under THREADS_SCOPE / GUEST_SCOPE).
 """
 import logging
 from dataclasses import dataclass, field
@@ -179,7 +181,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_model(),
         setter=lambda t, v: t.openai_client.set_model(v),
         help="Модель для /analyze, /anal и ответов /ask.",
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="classifier_model", label="Классификатор /ask", section="models", kind=KIND_STR,
@@ -193,7 +195,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_vision_model(),
         setter=lambda t, v: t.openai_client.set_vision_model(v),
         help="Описывает картинки, стикеры и GIF.",
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     # --- Connection ---
     SettingSpec(
@@ -202,6 +204,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_api_key(v),
         help="Сообщение с ключом бот удалит сразу после сохранения.",
         sensitive=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="openai_base_url", label="Base URL", section="connection", kind=KIND_URL,
@@ -210,6 +213,7 @@ SETTINGS: List[SettingSpec] = [
         help="Endpoint OpenAI-совместимого API. Пустое значение — стандартный OpenAI.",
         presets=("https://openrouter.ai/api/v1", "https://api.openai.com/v1"),
         sensitive=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="openrouter_providers", label="Провайдеры", section="connection", kind=KIND_LIST,
@@ -218,6 +222,7 @@ SETTINGS: List[SettingSpec] = [
         help="Список провайдеров OpenRouter через запятую (provider.only). "
              "Действует только на основную модель.",
         presets=((),),
+        per_group=True, per_thread=True, per_guest=True,
     ),
     # --- Analysis ---
     SettingSpec(
@@ -258,7 +263,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_inline_max_tokens(v),
         help="Лимит токенов ответа. Reasoning-моделям нужен запас.",
         presets=(500, 1000, 2000, 4000), min_value=1, max_value=200_000,
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="inline_temperature", label="temperature", section="ask", kind=KIND_FLOAT,
@@ -266,14 +271,14 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_inline_temperature(v),
         help=_TEMPERATURE_HELP,
         presets=(0.3, 0.7, 0.8, 1.0, 1.2), min_value=0.0, max_value=2.0,
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="inline_reasoning_effort", label="reasoning", section="ask", kind=KIND_CHOICE,
         getter=lambda t: t.openai_client.get_inline_reasoning_effort() or "default",
         setter=lambda t, v: t.openai_client.set_inline_reasoning_effort(v),
         help=_REASONING_HELP, choices=_REASONING_CHOICES,
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="inline_context_messages", label="Контекст", section="ask", kind=KIND_INT,
@@ -357,7 +362,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: bool(t.openai_client.vision_enabled),
         setter=_set_attr("openai_client", "vision_enabled"),
         help="Описывать картинки, стикеры и GIF для анализа и ответов.",
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="vision_max_tokens", label="max_tokens", section="vision", kind=KIND_INT,
@@ -365,7 +370,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_vision_max_tokens(v),
         help="Лимит токенов на одно описание.",
         presets=(1000, 2000, 4000), min_value=1, max_value=100_000,
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     # --- Web Search ---
     SettingSpec(
@@ -373,7 +378,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_web_search_enabled(),
         setter=lambda t, v: t.openai_client.set_web_search_enabled(v),
         help="Работает только через OpenRouter (Base URL https://openrouter.ai/api/v1).",
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="web_search_engine", label="Движок", section="web", kind=KIND_CHOICE,
@@ -383,7 +388,7 @@ SETTINGS: List[SettingSpec] = [
              "firecrawl требует BYOK.",
         choices=(("auto", "auto"), ("exa", "exa"), ("native", "native"),
                  ("firecrawl", "firecrawl"), ("parallel", "parallel")),
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="web_search_max_results", label="Результатов на поиск", section="web", kind=KIND_INT,
@@ -391,7 +396,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_max_results(v),
         help="Сколько результатов возвращает один поиск.",
         presets=(3, 5, 10), min_value=1, max_value=25,
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="web_search_max_total_results", label="Результатов всего", section="web",
@@ -400,7 +405,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_max_total_results(v),
         help="Потолок результатов на один вопрос (защита от агентских петель).",
         presets=(3, 5, 10), min_value=1, max_value=100,
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     SettingSpec(
         key="web_search_context_size", label="Размер фрагмента", section="web", kind=KIND_CHOICE,
@@ -408,7 +413,7 @@ SETTINGS: List[SettingSpec] = [
         setter=lambda t, v: t.openai_client.set_web_search_context_size(v),
         help="Сколько текста из каждого результата попадает в промпт. low — дешевле всего.",
         choices=(("low", "low"), ("medium", "medium"), ("high", "high")),
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     # --- Guest Mode ---
     SettingSpec(
@@ -431,7 +436,7 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_persona(),
         setter=lambda t, v: t.openai_client.set_persona(v),
         help="Характер и стиль бота. Формат и длина ответов не меняются.",
-        per_group=True, per_thread=True,
+        per_group=True, per_thread=True, per_guest=True,
     ),
     # --- New groups ---
     SettingSpec(
@@ -664,25 +669,70 @@ def thread_sections() -> List[Section]:
     return [section for section in SECTIONS if thread_specs(section.id)]
 
 
+# Scope id of the Guest Mode profile. Basic groups have ids from -1 down, but
+# Telegram never gives a real chat the id -1.
+GUEST_SCOPE = -1
+
+# Profiles: scopes stored like a group's overrides that are not real chats
+PROFILE_SCOPES = (THREADS_SCOPE, GUEST_SCOPE)
+
+
+def guest_specs(section_id: Optional[str] = None) -> List[SettingSpec]:
+    """Settings of the Guest Mode profile (optionally of one section)."""
+    return [
+        spec for spec in SETTINGS
+        if spec.per_guest and (section_id is None or spec.section == section_id)
+    ]
+
+
+def guest_sections() -> List[Section]:
+    """Sections of the Guest Mode profile, in display order."""
+    return [section for section in SECTIONS if guest_specs(section.id)]
+
+
+def is_profile(chat_id: Optional[int]) -> bool:
+    """Whether the scope is a profile (threads, Guest Mode) and not a group."""
+    return chat_id in PROFILE_SCOPES
+
+
+def scope_allows(spec: SettingSpec, chat_id: int) -> bool:
+    """Whether the setting can be overridden in the scope (a group or a profile)."""
+    if chat_id == THREADS_SCOPE:
+        return spec.per_thread
+    if chat_id == GUEST_SCOPE:
+        return spec.per_guest
+    return spec.per_group
+
+
 def scope_specs(chat_id: Optional[int], section_id: Optional[str] = None) -> List[SettingSpec]:
-    """Settings editable in a scope: global (None), the threads profile or a group."""
+    """Settings editable in a scope: global (None), a profile or a group."""
     if chat_id is None:
         return [spec for spec in SETTINGS if section_id is None or spec.section == section_id]
     if chat_id == THREADS_SCOPE:
         return thread_specs(section_id)
+    if chat_id == GUEST_SCOPE:
+        return guest_specs(section_id)
     return group_specs(section_id)
 
 
 def scope_sections(chat_id: int) -> List[Section]:
-    """Sections of the threads profile or of a group."""
-    return thread_sections() if chat_id == THREADS_SCOPE else group_sections()
+    """Sections of a profile or of a group."""
+    if chat_id == THREADS_SCOPE:
+        return thread_sections()
+    if chat_id == GUEST_SCOPE:
+        return guest_sections()
+    return group_sections()
 
 
 def scope_name(chat_id: Optional[int]) -> str:
-    """"global", "threads" or "group"."""
+    """"global", "threads", "guest" or "group"."""
     if chat_id is None:
         return "global"
-    return "threads" if chat_id == THREADS_SCOPE else "group"
+    if chat_id == THREADS_SCOPE:
+        return "threads"
+    if chat_id == GUEST_SCOPE:
+        return "guest"
+    return "group"
 
 
 # ---------------------------------------------------------------------- #
@@ -911,9 +961,7 @@ class SettingsService:
             return
         for chat_id, key, raw in rows:
             spec = SETTINGS_BY_KEY.get(key)
-            allowed = spec is not None and (
-                spec.per_thread if chat_id == THREADS_SCOPE else spec.per_group
-            )
+            allowed = spec is not None and scope_allows(spec, chat_id)
             if not allowed:
                 logger.warning(f"Ignoring unknown group setting {key} for chat {chat_id}")
                 continue
@@ -936,6 +984,9 @@ class SettingsService:
         if chat_id == THREADS_SCOPE:
             if not spec.per_thread:
                 raise LocalizedError("Эта настройка не меняется в профиле тредов.")
+        elif chat_id == GUEST_SCOPE:
+            if not spec.per_guest:
+                raise LocalizedError("Эта настройка не меняется в профиле Guest Mode.")
         elif not spec.per_group:
             raise LocalizedError("Эта настройка общая для всех групп.")
         if self.group_repository is None:
@@ -1135,6 +1186,7 @@ class SettingsService:
             "sensitive": spec.sensitive,
             "per_group": spec.per_group,
             "per_thread": spec.per_thread,
+            "per_guest": spec.per_guest,
             "scope": scope_name(chat_id),
             "plugin": SECTIONS_BY_ID[spec.section].plugin,
             "options": self.options(key, chat_id, lang),

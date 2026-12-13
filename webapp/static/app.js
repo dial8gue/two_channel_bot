@@ -8,8 +8,9 @@ const PERSONA_KEY = "persona";
 const PERSONA_MAX = 2000;
 const PERIODS = [1, 3, 6, 12, 24];
 const UI_LANGUAGE_KEY = "ui_language";
-// Chat id of the threads profile in the group settings API
+// Chat ids of the threads and Guest Mode profiles in the group settings API
 const THREADS_SCOPE = 0;
+const GUEST_SCOPE = -1;
 
 let state = null;
 
@@ -414,7 +415,8 @@ async function resetSetting(key, chatId) {
   haptic("success");
   toast(info.scope === "group" ? t("Группа снова использует глобальное значение")
     : info.scope === "threads" ? t("Треды снова используют глобальное значение")
-      : t("Возвращено значение из .env"));
+      : info.scope === "guest" ? t("Guest Mode снова использует глобальное значение")
+        : t("Возвращено значение из .env"));
   return info;
 }
 
@@ -492,6 +494,9 @@ async function sectionScreen(sectionId, chatId) {
       navCell(t("🎛️ Профиль тредов"), threadsProfileScreen),
       navCell(t("👤 Пользователи тредов"), threadUsersScreen),
     ));
+  }
+  if (sectionId === "guest" && (chatId === undefined || chatId === null)) {
+    nodes.push(section({}, navCell(t("🎛️ Профиль Guest Mode"), guestProfileScreen)));
   }
   return nodes;
 }
@@ -613,6 +618,7 @@ async function settingScreen(key, chatId) {
 function personaStatus(info) {
   if (info.scope === "group") return info.overridden ? t("своя для группы") : t("как в глобальных");
   if (info.scope === "threads") return info.overridden ? t("своя для тредов") : t("как в глобальных");
+  if (info.scope === "guest") return info.overridden ? t("своя для Guest Mode") : t("как в глобальных");
   return info.overridden ? t("своя") : t("стандартная");
 }
 
@@ -620,6 +626,7 @@ function personaStatus(info) {
 function personaScreen(info, chatId) {
   const isGroup = info.scope !== "global";
   const isThreads = info.scope === "threads";
+  const isGuest = info.scope === "guest";
   const initial = info.value || "";
   const textarea = h("textarea", { value: initial });
   const counter = h("span", { class: "counter" });
@@ -641,6 +648,7 @@ function personaScreen(info, chatId) {
       tone: "accent",
       onClick: async (button) => {
         const question = isThreads ? t("Вернуть тредам глобальную персону?")
+          : isGuest ? t("Вернуть Guest Mode глобальную персону?")
           : isGroup ? t("Вернуть группе глобальную персону?") : t("Вернуть стандартную персону?");
         if (!(await confirmAction(question, t("Вернуть")))) return;
         busy(button, () => resetSetting(PERSONA_KEY, chatId).then(refresh)).catch(showError);
@@ -651,6 +659,7 @@ function personaScreen(info, chatId) {
     nodes,
     onShow: () => {
       mainButton.set(isThreads ? t("Сохранить персону тредов")
+        : isGuest ? t("Сохранить персону Guest Mode")
         : isGroup ? t("Сохранить персону группы") : t("Сохранить персону"),
         () => saveSetting(PERSONA_KEY, textarea.value, chatId).then(refresh), false);
       update();
@@ -744,29 +753,53 @@ async function groupSettingsScreen(chatId) {
 
 // ------------------------------------------------------------------ threads
 
-/** Models and answer settings of threads on top of the global ones. */
-async function threadsProfileScreen() {
-  const data = await groupSettings(THREADS_SCOPE);
-  const footer = t("Модели и параметры ответов в тредах. Что не задано здесь, берётся из глобальных настроек.") + " " +
+/**
+ * Settings of a profile (threads or Guest Mode) on top of the global ones.
+ * texts: title, description, reset button, confirmation question and toast.
+ */
+async function profileScreen(scope, texts) {
+  const data = await groupSettings(scope);
+  const footer = texts.description + " " +
     (data.overridden ? t("Своих значений: {count}.", { count: data.overridden }) : t("Своих значений пока нет."));
   const nodes = [
-    head(plain(t("🎛️ Профиль тредов"))),
-    section({ footer }, ...data.sections.map((sec) => sectionCell(sec, THREADS_SCOPE))),
+    head(plain(texts.title)),
+    section({ footer }, ...data.sections.map((sec) => sectionCell(sec, scope))),
   ];
   if (data.overridden) {
     nodes.push(section({}, cell({
-      ...iconTitle(t("♻️ Сбросить профиль тредов")),
+      ...iconTitle(texts.reset),
       tone: "destructive",
       onClick: async (button) => {
-        if (!(await confirmAction(t("Сбросить профиль тредов? Треды снова будут работать по глобальным настройкам."),
-          t("Сбросить")))) return;
-        busy(button, () => api(`groups/${THREADS_SCOPE}/settings_reset`, { confirm: true }))
-          .then(() => { haptic("success"); toast(t("Профиль тредов сброшен")); return refresh(); })
+        if (!(await confirmAction(texts.question, t("Сбросить")))) return;
+        busy(button, () => api(`groups/${scope}/settings_reset`, { confirm: true }))
+          .then(() => { haptic("success"); toast(texts.done); return refresh(); })
           .catch(showError);
       },
     })));
   }
   return nodes;
+}
+
+/** Models, connection and answer settings of threads. */
+function threadsProfileScreen() {
+  return profileScreen(THREADS_SCOPE, {
+    title: t("🎛️ Профиль тредов"),
+    description: t("Модели, подключение и параметры ответов в тредах. Что не задано здесь, берётся из глобальных настроек."),
+    reset: t("♻️ Сбросить профиль тредов"),
+    question: t("Сбросить профиль тредов? Треды снова будут работать по глобальным настройкам."),
+    done: t("Профиль тредов сброшен"),
+  });
+}
+
+/** Models, connection and answer settings of Guest Mode answers. */
+function guestProfileScreen() {
+  return profileScreen(GUEST_SCOPE, {
+    title: t("🎛️ Профиль Guest Mode"),
+    description: t("Модели, подключение и параметры гостевых ответов. Что не задано здесь, берётся из глобальных настроек."),
+    reset: t("♻️ Сбросить профиль Guest Mode"),
+    question: t("Сбросить профиль Guest Mode? Гостевые ответы снова будут работать по глобальным настройкам."),
+    done: t("Профиль Guest Mode сброшен"),
+  });
 }
 
 // Labels are source strings (marked with N_), translated when drawn

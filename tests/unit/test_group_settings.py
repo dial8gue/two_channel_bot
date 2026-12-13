@@ -81,15 +81,17 @@ class TestRegistry:
         per_group = {spec.key for spec in SETTINGS if spec.per_group}
         assert per_group - plugin_keys == client_keys | service_keys
 
-    def test_connection_and_global_settings_are_not_per_group(self):
-        for key in ("openai_api_key", "openai_base_url", "openrouter_providers",
-                    "guest_mode_enabled", "collection_enabled", "storage_period_hours"):
+    def test_connection_is_per_group_and_global_settings_are_not(self):
+        for key in ("openai_api_key", "openai_base_url", "openrouter_providers"):
+            spec = SETTINGS_BY_KEY[key]
+            assert spec.per_group and spec.per_thread and spec.per_guest, key
+        for key in ("guest_mode_enabled", "collection_enabled", "storage_period_hours"):
             assert not SETTINGS_BY_KEY[key].per_group, key
 
     def test_group_sections(self):
         ids = [section.id for section in group_sections()]
-        assert ids == ["models", "analysis", "ask", "chat_memory", "vision", "web", "persona",
-                       "wikipedia"]
+        assert ids == ["models", "connection", "analysis", "ask", "chat_memory", "vision", "web",
+                       "persona", "wikipedia"]
         assert [spec.key for spec in group_specs("persona")] == ["persona"]
 
 
@@ -127,7 +129,7 @@ class TestSettingsServiceGroups:
     async def test_not_per_group_and_invalid_values_are_rejected(self):
         service, repo, _ = _service()
         with pytest.raises(ValueError, match="общая"):
-            await service.set("openai_api_key", "sk-xxxxxxxxxxxxxxxxx", chat_id=GROUP)
+            await service.set("collection_enabled", False, chat_id=GROUP)
         with pytest.raises(ValueError):
             await service.set("temperature", 5, chat_id=GROUP)
         with pytest.raises(ValueError):
@@ -163,7 +165,7 @@ class TestSettingsServiceGroups:
         rows = [
             (GROUP, "max_tokens", "123"),
             (GROUP, "web_search_enabled", "true"),
-            (GROUP, "openai_api_key", "sk-should-be-ignored-123"),  # not per-group
+            (GROUP, "collection_enabled", "false"),  # not per-group
             (GROUP, "temperature", "abc"),  # invalid
             (GROUP, "unknown_key", "1"),
         ]
@@ -322,6 +324,53 @@ class TestClientOverrides:
         with pytest.raises(OpenAIClientError):
             await client.describe_image(b"img", overrides={"vision_enabled": False})
 
+    async def test_own_connection_uses_its_own_client(self):
+        client = _client(providers=["global-provider"])
+        scope_api = MagicMock()
+        scope_api.chat.completions.create = AsyncMock(
+            return_value=client.client.chat.completions.create.return_value
+        )
+        built = []
+
+        def build(api_key, base_url):
+            built.append((api_key, base_url))
+            return scope_api
+
+        client._build_client = build
+        overrides = {"openai_api_key": "sk-group", "openai_base_url": "https://example.com/v1",
+                     "openrouter_providers": ["group-provider"]}
+        await client.answer_question_simple("вопрос", overrides=overrides)
+        await client.describe_image(b"img", overrides=overrides)
+        # One cached client for the connection, the global one is not used
+        assert built == [("sk-group", "https://example.com/v1")]
+        client.client.chat.completions.create.assert_not_awaited()
+        answer_call, vision_call = scope_api.chat.completions.create.call_args_list
+        assert answer_call.kwargs["extra_body"]["provider"] == {"only": ["group-provider"]}
+        # Provider routing belongs to the main model only
+        assert "extra_body" not in vision_call.kwargs
+
+    async def test_connection_override_parts(self):
+        client = _client(base_url="https://openrouter.ai/api/v1", providers=["global-provider"])
+        built = []
+        client._build_client = lambda key, url: built.append((key, url)) or client.client
+        # Only the key differs: the global base URL is kept
+        await client.analyze_messages(_messages(), overrides={"openai_api_key": "sk-group"})
+        # "" = the standard OpenAI endpoint; an empty providers list = no routing
+        await client.analyze_messages(_messages(), overrides={"openai_base_url": "",
+                                                               "openrouter_providers": []})
+        assert built == [("sk-group", "https://openrouter.ai/api/v1"), ("k", None)]
+        first, second = client.client.chat.completions.create.call_args_list
+        assert first.kwargs["extra_body"]["provider"] == {"only": ["global-provider"]}
+        assert "extra_body" not in second.kwargs
+
+    async def test_same_connection_uses_the_global_client(self):
+        client = _client()
+        client._build_client = MagicMock()
+        await client.answer_question_simple("вопрос", overrides={"openai_api_key": "k",
+                                                                  "openai_model": "m"})
+        client._build_client.assert_not_called()
+        assert client.client.chat.completions.create.call_args.kwargs["model"] == "m"
+
 
 # ---------------------------------------------------------------------- #
 # Analysis service                                                       #
@@ -463,7 +512,7 @@ class TestGroupPanelSettings:
         _, text, markup = await self._press(deps, settings, f"gp:{GP_GROUP_ID}:st")
         assert "Своих настроек нет" in text
         texts = [b.text for b in _buttons(markup)]
-        assert "🧠 Модели" in texts and "🔌 Подключение" not in texts
+        assert "🧠 Модели" in texts and "🔌 Подключение" in texts and "🗄️ Данные" not in texts
         assert "♻️ Сбросить все" not in texts
 
         await settings.set("openai_model", "group-model", chat_id=GP_GROUP_ID)
@@ -514,7 +563,7 @@ class TestGroupPanelSettings:
         assert "Сброшено настроек: 1" in text
 
     async def test_global_only_setting_is_ignored(self, deps, settings):
-        callback = _callback(f"gp:{GP_GROUP_ID}:so:openai_api_key:0")
+        callback = _callback(f"gp:{GP_GROUP_ID}:sb:collection_enabled")
         callback.bot = deps.bot
         router = gp.create_group_panel_router(SimpleNamespace(admin_id=deps.config.admin_id))
         handler = next(h.callback for h in router.callback_query.handlers
@@ -546,7 +595,7 @@ class TestPanelGroupSettings:
         home = await click_on(env, group, "🎛️ Настройки группы")
         assert "Своих настроек нет" in home.text
         texts = [b.text for b in all_buttons(home)]
-        assert "🧠 Модели" in texts and "🔌 Подключение" not in texts
+        assert "🧠 Модели" in texts and "🔌 Подключение" in texts and "🗄️ Данные" not in texts
 
         section = await click_on(env, home, "📝 Анализ")
         assert "Тестовая группа" in section.text and "своё значение группы" in section.text
@@ -618,7 +667,7 @@ class TestPanelGroupSettings:
 
     async def test_deep_link_for_global_only_setting_opens_main(self, env):
         env.mm.reset_history()
-        await env.client.send(f"/start gs_{PANEL_GROUP_ID}_openai_api_key")
+        await env.client.send(f"/start gs_{PANEL_GROUP_ID}_storage_period_hours")
         assert "Панель управления" in env.mm.last_message().text
 
 
@@ -642,7 +691,8 @@ class TestWebappGroupSettings:
         data = await response.json()
         assert [s["id"] for s in data["sections"]] == [s.id for s in group_sections()]
         keys = {i["key"] for s in data["sections"] for i in s["settings"]}
-        assert "openai_api_key" not in keys and "persona" in keys
+        assert "openai_api_key" in keys and "persona" in keys
+        assert "collection_enabled" not in keys
         assert data["overridden"] == 0
 
         response = await client.post(f"/api/groups/{WEB_GROUP_ID}/settings/max_tokens",
@@ -663,8 +713,8 @@ class TestWebappGroupSettings:
     async def test_validation(self, app_env):
         _web_settings(app_env)
         client = app_env.client
-        assert (await client.post(f"/api/groups/{WEB_GROUP_ID}/settings/openai_api_key",
-                                  json={"value": "sk-1234567890"}, headers=auth())).status == 404
+        assert (await client.post(f"/api/groups/{WEB_GROUP_ID}/settings/collection_enabled",
+                                  json={"value": False}, headers=auth())).status == 404
         assert (await client.post(f"/api/groups/{WEB_GROUP_ID}/settings/temperature",
                                   json={"value": 9}, headers=auth())).status == 400
         assert (await client.post("/api/groups/abc/settings/temperature",

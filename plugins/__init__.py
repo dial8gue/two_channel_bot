@@ -29,8 +29,8 @@ def validate(plugin: Plugin) -> None:
     for spec in plugin.settings:
         if not spec.key.startswith(f"{plugin.id}_") or spec.section != plugin.id:
             raise ValueError(f"setting {spec.key!r} must start with '{plugin.id}_' and use its section")
-        if spec.per_thread:
-            raise ValueError(f"setting {spec.key!r}: plugins have no threads profile settings")
+        if spec.per_thread or spec.per_guest:
+            raise ValueError(f"setting {spec.key!r}: plugins have no threads or Guest Mode profile settings")
         keys.add(spec.key)
     for command in plugin.commands:
         for key in (command.private_key, command.group_key):

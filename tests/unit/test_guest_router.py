@@ -1140,3 +1140,55 @@ async def test_failing_or_declining_plugin_lets_the_model_answer():
     )
 
     openai_client.answer_question_simple.assert_awaited_once()
+
+
+# --------------------------------------------------------------------------- #
+# Guest Mode profile                                                          #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_guest_profile_is_passed_to_the_model_and_vision():
+    """Overrides of the Guest Mode profile (GUEST_SCOPE) reach the client calls."""
+    from services.settings_service import GUEST_SCOPE
+
+    handler = _extract_handler(create_guest_router(_make_config()))
+    message = _make_message(text="@mybot what's this?", photo=[_make_photo()])
+
+    async def fake_download(_photo, destination):
+        destination.write(b"\x00")
+    message.bot.download = AsyncMock(side_effect=fake_download)
+    # Vision is off globally but on in the profile
+    openai_client = _make_openai_client(vision_enabled=False)
+    profile = {"vision_enabled": True, "openai_api_key": "sk-guest", "openai_model": "guest-model"}
+    settings_service = MagicMock()
+    settings_service.group_overrides = MagicMock(return_value=profile)
+
+    await handler(
+        message=message, bot=_make_bot(username="mybot"), openai_client=openai_client,
+        admin_service=_make_admin_service(), debounce_manager=_make_debounce_manager(),
+        config=_make_config(), settings_service=settings_service,
+    )
+
+    settings_service.group_overrides.assert_called_with(GUEST_SCOPE)
+    assert openai_client.describe_image.call_args.kwargs["overrides"] == profile
+    assert openai_client.answer_question_simple.call_args.kwargs["overrides"] == profile
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_empty_guest_profile_keeps_the_global_call():
+    handler = _extract_handler(create_guest_router(_make_config()))
+    openai_client = _make_openai_client()
+    settings_service = MagicMock()
+    settings_service.group_overrides = MagicMock(return_value={})
+
+    await handler(
+        message=_make_message(text="@mybot hi"), bot=_make_bot(username="mybot"),
+        openai_client=openai_client, admin_service=_make_admin_service(),
+        debounce_manager=_make_debounce_manager(), config=_make_config(),
+        settings_service=settings_service,
+    )
+
+    assert openai_client.answer_question_simple.call_args.kwargs == {}

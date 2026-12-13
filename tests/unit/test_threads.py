@@ -16,7 +16,8 @@ from database.connection import DatabaseConnection
 from database.thread_repository import ThreadRepository, ThreadUserRepository
 from openai_client.client import OpenAIClient
 from services.settings_service import (
-    SETTINGS, SETTINGS_BY_KEY, THREADS_SCOPE, SettingsService, thread_sections, thread_specs,
+    GUEST_SCOPE, SETTINGS, SETTINGS_BY_KEY, THREADS_SCOPE, SettingsService, guest_sections,
+    guest_specs, thread_sections, thread_specs,
 )
 from services.thread_service import (
     ACCESS_BLOCKED, ACCESS_DENIED, ACCESS_DISABLED, ACCESS_OK, ACCESS_PENDING, ALLOWED, BLOCKED,
@@ -571,7 +572,9 @@ class TestHandleMessage:
 class TestThreadSettings:
     def test_profile_keys_are_applied_by_the_client(self):
         assert {spec.key for spec in thread_specs()} <= set(OpenAIClient.GROUP_OVERRIDE_ATTRS)
-        assert [s.id for s in thread_sections()] == ["models", "ask", "vision", "web", "persona"]
+        assert [s.id for s in thread_sections()] == [
+            "models", "connection", "ask", "vision", "web", "persona",
+        ]
 
     def test_thread_settings_are_global(self):
         threads = [spec for spec in SETTINGS if spec.section == "threads"]
@@ -594,6 +597,36 @@ class TestThreadSettings:
         service = SettingsService(FakeConfigRepo(), _targets(), group_repository=repo)
         await service.load_all()
         assert service.group_overrides(THREADS_SCOPE) == {"persona": "Тредовая персона"}
+
+    def test_guest_profile_keys_are_applied_by_the_client(self):
+        assert {spec.key for spec in guest_specs()} <= set(OpenAIClient.GROUP_OVERRIDE_ATTRS)
+        assert [s.id for s in guest_sections()] == [
+            "models", "connection", "ask", "vision", "web", "persona",
+        ]
+        guest = [spec for spec in SETTINGS if spec.section == "guest"]
+        assert guest and not any(spec.per_group or spec.per_thread or spec.per_guest
+                                 for spec in guest)
+
+    async def test_guest_profile_scope(self):
+        repo = FakeGroupRepo([(GUEST_SCOPE, "persona", "Гостевая персона"),
+                              (GUEST_SCOPE, "max_tokens", "100")])
+        service = SettingsService(FakeConfigRepo(), _targets(), group_repository=repo)
+        await service.load_all()
+        assert service.group_overrides(GUEST_SCOPE) == {"persona": "Гостевая персона"}
+        await service.set("openai_base_url", "https://example.com/v1/", chat_id=GUEST_SCOPE)
+        await service.set("openrouter_providers", "deepinfra, together", chat_id=GUEST_SCOPE)
+        assert service.group_overrides(GUEST_SCOPE) == {
+            "persona": "Гостевая персона",
+            "openai_base_url": "https://example.com/v1",
+            "openrouter_providers": ["deepinfra", "together"],
+        }
+        info = service.describe("openai_api_key", GUEST_SCOPE)
+        assert info["scope"] == "guest" and info["value"] is None
+        assert service.group_overrides(THREADS_SCOPE) == {}
+        with pytest.raises(ValueError, match="Guest Mode"):
+            await service.set("max_tokens", 100, chat_id=GUEST_SCOPE)
+        with pytest.raises(ValueError, match="Guest Mode"):
+            await service.set("guest_debounce_seconds", 5, chat_id=GUEST_SCOPE)
 
 
 @pytest.mark.unit
@@ -630,6 +663,33 @@ class TestPanel:
         message = await click_on(panel, message, "2000")
         assert panel.settings.group_overrides(THREADS_SCOPE) == {"inline_max_tokens": 2000}
         assert panel.settings.get("inline_max_tokens") != 2000
+
+    async def test_guest_profile_connection_and_back(self, panel):
+        message = await open_panel(panel)
+        message = await click_on(panel, message, "👤 Guest Mode")
+        message = await click_on(panel, message, "🎛️ Профиль Guest Mode")
+        assert "Профиль Guest Mode" in message.text
+        texts = [b.text for b in all_buttons(message)]
+        assert any(t.startswith("🔌") for t in texts) and not any(t.startswith("📝") for t in texts)
+
+        message = await click_on(panel, message, "🔌")
+        assert "Профиль Guest Mode" in message.text and "Base URL" in message.text
+        message = await click_on(panel, message, "Base URL")
+        assert "<i>Профиль Guest Mode</i>" in message.text
+        # Option labels are shortened to 24 characters
+        message = await click_on(panel, message, "https://api.openai")
+        assert panel.settings.group_overrides(GUEST_SCOPE) == {
+            "openai_base_url": "https://api.openai.com/v1",
+        }
+        assert panel.settings.group_overrides(THREADS_SCOPE) == {}
+        assert panel.settings.get("openai_base_url") != "https://api.openai.com/v1"
+
+        message = await click_on(panel, message, "⬅️ Назад")
+        message = await click_on(panel, message, "⬅️ Профиль Guest Mode")
+        assert "Своё в Guest Mode" in message.text
+        message = await click_on(panel, message, "⬅️ Guest Mode")
+        texts = [b.text for b in all_buttons(message)]
+        assert "🎛️ Профиль Guest Mode" in texts
 
     async def test_users_open_by_id_and_set_status(self, panel, service):
         message = await open_panel(panel)
@@ -723,7 +783,9 @@ class TestThreadsApi:
         data = await response.json()
         assert response.status == 200
         assert data["scope"] == "threads" and data["title"] == "Профиль тредов"
-        assert [s["id"] for s in data["sections"]] == ["models", "ask", "vision", "web", "persona"]
+        assert [s["id"] for s in data["sections"]] == [
+            "models", "connection", "ask", "vision", "web", "persona",
+        ]
         response = await client.post("/api/groups/0/settings/inline_max_tokens", json={"value": 3000},
                                      headers=auth())
         assert response.status == 200 and (await response.json())["scope"] == "threads"
@@ -731,6 +793,29 @@ class TestThreadsApi:
         response = await client.post("/api/groups/0/settings/max_tokens", json={"value": 3000},
                                      headers=auth())
         assert response.status == 404
+
+    async def test_guest_profile_uses_group_settings_api(self, threads_api):
+        client = threads_api.client
+        url = f"/api/groups/{GUEST_SCOPE}/settings"
+        data = await (await client.get(url, headers=auth())).json()
+        assert data["scope"] == "guest" and data["title"] == "Профиль Guest Mode"
+        assert [s["id"] for s in data["sections"]] == [
+            "models", "connection", "ask", "vision", "web", "persona",
+        ]
+        response = await client.post(url + "/openai_api_key", json={"value": "sk-guest-key-123456"},
+                                     headers=auth())
+        info = await response.json()
+        assert response.status == 200 and info["scope"] == "guest" and info["value"] is None
+        assert threads_api.settings.group_overrides(GUEST_SCOPE) == {
+            "openai_api_key": "sk-guest-key-123456",
+        }
+        assert threads_api.settings.group_overrides(THREADS_SCOPE) == {}
+        response = await client.post(url + "/guest_debounce_seconds", json={"value": 10},
+                                     headers=auth())
+        assert response.status == 404
+        response = await client.post(f"/api/groups/{GUEST_SCOPE}/settings_reset",
+                                     json={"confirm": True}, headers=auth())
+        assert response.status == 200 and threads_api.settings.group_overrides(GUEST_SCOPE) == {}
 
     async def test_users_flow(self, threads_api, service):
         client = threads_api.client

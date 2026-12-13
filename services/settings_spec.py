@@ -54,6 +54,8 @@ class SettingSpec:
     per_group: bool = False
     # Can be overridden in the threads profile (chat_id=THREADS_SCOPE)
     per_thread: bool = False
+    # Can be overridden in the Guest Mode profile (chat_id=GUEST_SCOPE)
+    per_guest: bool = False
     # Str settings only: an empty value is allowed and shown with this label
     # (e.g. "as the main model")
     empty_label: str = ""
