@@ -225,7 +225,8 @@ async def main() -> None:
         analysis_service.group_overrides_provider = settings_service.group_overrides
         # Chat memory: summary of the earlier chat for answers (off by default)
         analysis_service.chat_summary_service = ChatSummaryService(
-            ChatSummaryRepository(db_connection), openai_client, config
+            ChatSummaryRepository(db_connection), openai_client, config,
+            people_loader=analysis_service.prompt_people,
         )
 
         async def initiative_chats():

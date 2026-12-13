@@ -206,7 +206,7 @@ class TestPluginMenus:
     def test_shown_by_scope(self):
         values = {PRIVATE_KEY: True, GROUP_KEY: False}
         commands.use_settings(values.get)
-        assert [c.command for c in commands.private_commands()] == ["clear", "delete", "wiki", "wiki_lang"]
+        assert [c.command for c in commands.private_commands()] == ["clear", "delete", "wiki"]
         assert "wiki" not in [c.command for c in commands.group_commands()]
         values[GROUP_KEY] = True
         assert [c.command for c in commands.group_commands()][-1] == "wiki"
@@ -221,7 +221,7 @@ class TestPluginMenus:
         await commands.set_all_commands(bot, 1, [], "ru")
         first, second = bot.set_my_commands.await_args_list[:2]
         assert "wiki" in [c.command for c in first.kwargs["commands"]]
-        assert "wiki_lang" in [c.command for c in second.kwargs["commands"]]
+        assert "wiki" in [c.command for c in second.kwargs["commands"]]
 
 
 # ---------------------------------------------------------------------- #
@@ -369,28 +369,64 @@ class TestWikipediaHandlers:
         await handlers.wiki(message, _settings())
         assert message.answer.await_args.args[0] == wiki.TEXT_FETCH_ERROR
 
-    async def test_wiki_lang_command(self):
-        handlers, _, repo = _handlers()
+    def test_no_wiki_lang_command(self):
+        # The language is picked with the button under an article
+        assert [c.command for c in PLUGINS[0].commands] == ["wiki"]
+        assert not hasattr(wiki.WikipediaHandlers, "wiki_language")
+
+    @staticmethod
+    def _topic(title, needs_title=True):
+        thread_service = MagicMock(
+            needs_title=AsyncMock(return_value=needs_title),
+            get_thread=AsyncMock(return_value=SimpleNamespace(title=title)),
+            set_title=AsyncMock(),
+        )
         message = _message()
-        await handlers.wiki_language(message, CommandObject(command="wiki_lang", args="DE"))
-        assert repo.data[("wikipedia", USER_ID, "language")] == "de"
-        assert "Deutsch" in message.answer.await_args.args[0]
+        message.message_thread_id = 42
+        message.bot.edit_forum_topic = AsyncMock()
+        return thread_service, message
 
-        await handlers.wiki_language(message, CommandObject(command="wiki_lang", args="xx"))
-        assert "Неизвестный язык" in message.answer.await_args.args[0]
-        assert repo.data[("wikipedia", USER_ID, "language")] == "de"
+    @pytest.mark.parametrize("title", ["/wiki", "/wiki en", "/WIKI", "/wiki@SomeBot"])
+    async def test_topic_opened_by_command_is_renamed(self, title):
+        handlers, _, _ = _handlers()
+        thread_service, message = self._topic(title)
+        await handlers.name_topic(message, thread_service)
+        message.bot.edit_forum_topic.assert_awaited_once_with(
+            chat_id=USER_ID, message_thread_id=42, name=wiki.TOPIC_TITLE,
+        )
+        thread_service.set_title.assert_awaited_once_with(USER_ID, 42, wiki.TOPIC_TITLE, auto=True)
 
-        await handlers.wiki_language(message, CommandObject(command="wiki_lang"))
-        markup = message.answer.await_args.kwargs["reply_markup"]
-        texts = [b.text for row in markup.inline_keyboard for b in row]
-        assert "✅ Deutsch" in texts
+    @pytest.mark.parametrize("title, needs_title", [
+        ("/wikipedia", True),         # another command
+        ("/wiki_lang", True),         # removed command
+        ("Вопрос про /wiki", True),   # the topic began with something else
+        ("/wiki", False),             # named by the user, already renamed or titles off
+    ])
+    async def test_other_topics_keep_their_name(self, title, needs_title):
+        handlers, _, _ = _handlers()
+        thread_service, message = self._topic(title, needs_title)
+        await handlers.name_topic(message, thread_service)
+        message.bot.edit_forum_topic.assert_not_awaited()
+        thread_service.set_title.assert_not_awaited()
 
-    async def test_wiki_lang_in_group_points_to_admin(self):
-        handlers, _, repo = _handlers()
-        message = _message(chat=_chat(GROUP, "supergroup"))
-        await handlers.wiki_language(message, CommandObject(command="wiki_lang", args="en"))
-        assert message.answer.await_args.args[0] == wiki.TEXT_GROUP_LANGUAGE
-        assert repo.data == {}
+    async def test_no_rename_outside_private_topics(self):
+        handlers, _, _ = _handlers()
+        thread_service, message = self._topic("/wiki")
+        message.message_thread_id = None
+        await handlers.name_topic(message, thread_service)
+        group_service, group_message = self._topic("/wiki")
+        group_message.chat = _chat(GROUP, "supergroup")
+        await handlers.name_topic(group_message, group_service)
+        await handlers.name_topic(message, None)
+        thread_service.needs_title.assert_not_awaited()
+        group_service.needs_title.assert_not_awaited()
+
+    async def test_rename_failure_is_only_logged(self):
+        handlers, _, _ = _handlers()
+        thread_service, message = self._topic("/wiki")
+        message.bot.edit_forum_topic.side_effect = RuntimeError("topic gone")
+        await handlers.name_topic(message, thread_service)
+        thread_service.set_title.assert_not_awaited()
 
     async def test_language_button(self):
         handlers, _, repo = _handlers()
@@ -562,8 +598,8 @@ class TestWikipediaGuest:
 
         await handlers.guest(message, "/wiki xx", settings)
         assert "Неизвестный язык" in self._content(message).message_text
-        await handlers.guest(message, "/wiki_lang", settings)
-        assert self._content(message).message_text == wiki.TEXT_GUEST_LANGUAGE
+        # Not a plugin query any more: it goes on to the model
+        assert await handlers.guest(message, "/wiki_lang", settings) is False
         assert service.get_random_article.await_count == 1
 
         handlers.service.get_random_article.return_value = None

@@ -227,10 +227,14 @@ class TestChatMemory:
     async def test_window_grows_until_update(self, db):
         await _messages(db, 14)
         service = _chat_service(db)
-        assert service.max_window(10) == 15
+        # N 10 + batch 5 + slack 5 (messages written during a background update)
+        assert service.max_window(10) == 20
         # 14 messages < window 10 + batch 5: nothing to fold, the answer sees all of them
         assert await service.get_summary(GROUP, 10) is None
         await _messages(db, 1, start=14)
+        # 15 messages: the update starts in the background, the answer does not wait
+        assert await service.get_summary(GROUP, 10) is None
+        await service.wait_background()
         memory = await service.get_summary(GROUP, 10)
         assert memory.summary == "резюме чата"
         previous, messages, skipped = service.openai_client.summarize_chat.await_args.args
@@ -244,13 +248,74 @@ class TestChatMemory:
         # 13 messages after the summary: no call, the stored summary is returned
         await _messages(db, 3, start=15)
         assert (await service.get_summary(GROUP, 10)).summary == "резюме чата"
+        await service.wait_background()
         assert service.openai_client.summarize_chat.await_count == 1
 
         await _messages(db, 2, start=18)  # 15 after the summary
         service.openai_client.summarize_chat.return_value = ("второе", 50)
+        assert (await service.get_summary(GROUP, 10)).summary == "резюме чата"
+        await service.wait_background()
         assert (await service.get_summary(GROUP, 10)).summary == "второе"
         previous, messages, _ = service.openai_client.summarize_chat.await_args.args
         assert previous == "резюме чата" and [m.text for m in messages] == [f"m{i}" for i in range(5, 10)]
+
+    async def test_waits_only_when_the_answer_would_miss_messages(self, db):
+        await _messages(db, 21)  # more than N + batch + slack = 20
+        service = _chat_service(db)
+        assert (await service.get_summary(GROUP, 10)).summary == "резюме чата"
+        assert service.openai_client.summarize_chat.await_count == 1
+
+    async def test_one_background_update_per_chat(self, db):
+        await _messages(db, 16)
+        service = _chat_service(db)
+        gate = asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            await gate.wait()
+            return "резюме чата", 1
+        service.openai_client.summarize_chat.side_effect = slow
+        await service.get_summary(GROUP, 10)
+        await service.get_summary(GROUP, 10)
+        gate.set()
+        await service.wait_background()
+        assert service.openai_client.summarize_chat.await_count == 1
+
+    async def test_participants_are_passed(self, db):
+        await _messages(db, 25)
+        people = AsyncMock(return_value={"aliases": {"@ivan": ["Ваня"]}})
+        service = _chat_service(db)
+        service.people_loader = people
+        await service.get_summary(GROUP, 10)
+        assert service.openai_client.summarize_chat.await_args.kwargs["aliases"] == {"@ivan": ["Ваня"]}
+        assert people.await_args.args[1] == GROUP
+
+    async def test_rebuild_folds_everything_in_parts(self, db):
+        await _messages(db, 35)
+        service = _chat_service(db, chat_summary_enabled=False, chat_summary_max_messages=10)
+        await ChatSummaryRepository(db).save(GROUP, "старое", 3)
+        replies = iter(["r1", "r2", "r3"])
+        service.openai_client.summarize_chat.side_effect = lambda *a, **k: (next(replies), 1)
+        memory = await service.rebuild(GROUP, 10)
+        calls = service.openai_client.summarize_chat.await_args_list
+        # 25 messages to fold (all but the last 10) in parts of 10, from scratch
+        assert [len(c.args[1]) for c in calls] == [10, 10, 5]
+        assert [c.args[0] for c in calls] == [None, "r1", "r2"]
+        assert calls[0].args[1][0].text == "m0" and calls[-1].args[1][-1].text == "m24"
+        assert memory.summary == "r3"
+        stored = await ChatSummaryRepository(db).get(GROUP)
+        assert stored.summary == "r3" and stored.until_id == memory.until_id
+
+    async def test_rebuild_failure_keeps_the_old_summary(self, db):
+        await _messages(db, 35)
+        service = _chat_service(db, chat_summary_max_messages=10)
+        await ChatSummaryRepository(db).save(GROUP, "старое", 3)
+        service.openai_client.summarize_chat.side_effect = [("r1", 1), (None, 0)]
+        assert await service.rebuild(GROUP, 10) is None
+        assert (await ChatSummaryRepository(db).get(GROUP)).summary == "старое"
+        # Dry run returns the summary without saving
+        service.openai_client.summarize_chat.side_effect = None
+        assert (await service.rebuild(GROUP, 10, save=False)).summary == "резюме чата"
+        assert (await ChatSummaryRepository(db).get(GROUP)).summary == "старое"
 
     async def test_cap_skips_the_oldest(self, db):
         await _messages(db, 60)
@@ -265,17 +330,17 @@ class TestChatMemory:
         overrides = {"chat_summary_enabled": True, "chat_summary_model": "cheap/model",
                      "chat_summary_reasoning": "default", "chat_summary_batch": 7,
                      "openai_model": "group-model"}
-        assert service.max_window(10, overrides) == 17
+        assert service.max_window(10, overrides) == 22
         assert (await service.get_summary(GROUP, 10, overrides)).summary == "резюме чата"
         kwargs = service.openai_client.summarize_chat.await_args.kwargs
         assert kwargs["model"] == "cheap/model" and kwargs["reasoning_effort"] == "default"
         assert kwargs["overrides"] == overrides
 
     async def test_failure_keeps_the_old_summary(self, db):
-        await _messages(db, 20)
+        await _messages(db, 25)
         service = _chat_service(db)
-        await service.get_summary(GROUP, 10)
-        await _messages(db, 10, start=20)
+        await service.get_summary(GROUP, 10)  # 25 > 20: updated before the answer
+        await _messages(db, 15, start=25)  # 25 after the summary
         service.openai_client.summarize_chat.return_value = (None, 0)
         assert (await service.get_summary(GROUP, 10)).summary == "резюме чата"
         service.openai_client.summarize_chat.side_effect = RuntimeError("boom")
@@ -340,10 +405,12 @@ class TestAnswersWithChatMemory:
         summaries = _chat_service(db)
         service = _analysis_service(summaries)
         await service.answer_question_with_debounce("q", GROUP, 7, bypass_debounce=True)
-        # Without a quote the window may grow up to N + batch
-        assert service.message_repository.get_context_messages.await_args.kwargs["count"] == 15
+        # Without a quote the window may grow up to N + batch + slack
+        assert service.message_repository.get_context_messages.await_args.kwargs["count"] == 20
         loader = service.openai_client.answer_question.await_args.kwargs["summary_loader"]
         summaries.openai_client.summarize_chat.assert_not_called()  # lazy
+        assert await loader() is None  # the update runs in the background
+        await summaries.wait_background()
         assert (await loader()).summary == "резюме чата"
 
         # With a quote: N around it, as without the memory
@@ -437,6 +504,43 @@ class TestSummaryRequest:
         client = self._client(RuntimeError("down"))
         assert await client.summarize_thread(None, "x") == (None, 0)
 
+    async def test_cut_summary_is_retried_shorter(self):
+        long_cut = "обрезано " * 100
+        client = self._client(_response(long_cut, "length"), _response("короткое"))
+        text, tokens = await client.summarize_chat(None, [], max_tokens=600)
+        assert text == "короткое" and tokens == 2
+        retry = client.client.chat.completions.create.await_args.kwargs["messages"]
+        assert "120 слов" in retry[0]["content"] and "не поместилась" in retry[1]["content"]
+
+    async def test_cut_twice_keeps_the_old_summary(self):
+        cut = "обрезано " * 100
+        client = self._client(_response(cut, "length"), _response(cut, "length"))
+        assert (await client.summarize_thread("старое", "x", max_tokens=600))[0] is None
+
+    async def test_oversized_summary_is_compressed(self):
+        client = self._client(_response("слово " * 400), _response("сжатое резюме"))
+        text, _ = await client.summarize_chat(None, [], max_tokens=600)  # target 200 words
+        assert text == "сжатое резюме"
+        system = client.client.chat.completions.create.await_args.kwargs["messages"][0]["content"]
+        assert "короче" in system and "в нём 400 слов" in system and "не больше 200" in system
+
+    async def test_bot_answers_are_cut_and_names_are_given(self):
+        client = self._client(_response("резюме"))
+        client.bot_user_id = 99
+        messages = [
+            MessageModel(message_id=1, chat_id=GROUP, user_id=1, username="@ivan",
+                         text="Наташ, скинь кота", timestamp=BASE),
+            MessageModel(message_id=2, chat_id=GROUP, user_id=99, username="@bot",
+                         text="шутка " * 200, timestamp=BASE + timedelta(minutes=1)),
+        ]
+        await client.summarize_chat(None, messages, aliases={"@ivan": ["Ваня"]},
+                                    genders={"@ivan": "m"})
+        user = client.client.chat.completions.create.await_args.kwargs["messages"][1]["content"]
+        assert "@ivan: Ваня" in user and "ПОЛ УЧАСТНИКОВ" in user
+        bot_line = next(line for line in user.splitlines() if "ТЫ (бот)" in line)
+        assert bot_line.endswith("…") and len(bot_line) < 300
+        assert messages[1].text == "шутка " * 200  # the original is not changed
+
     async def test_thread_answer_gets_summary_in_system_prompt(self):
         client = self._client(_response("ответ"))
         await client.answer_in_thread([{"role": "user", "content": "привет"}], summary="ФАКТЫ: кот")
@@ -526,7 +630,7 @@ class TestSummarySettings:
         chats = ChatSummaryService(None, None, SimpleNamespace())
         assert chats.sizes(10) == (20, 300)
         assert chats.sizes(15, {"chat_summary_batch": 7}) == (7, 300)
-        assert chats.max_window(10) == 30
+        assert chats.max_window(10) == 35
 
     def test_scopes(self):
         for key in ("chat_summary_enabled", "chat_summary_model", "chat_summary_max_messages"):

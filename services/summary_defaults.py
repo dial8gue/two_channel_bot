@@ -45,6 +45,15 @@ def chat_max_messages(batch: int) -> int:
     return _clamp(max(300, int(batch) * 5), CHAT_MAX_MESSAGES_LIMITS)
 
 
+def chat_slack(batch: int) -> int:
+    """
+    Extra messages an answer may see past N + step. The summary is updated
+    in the background after the answer; messages written meanwhile stay
+    visible, so the update does not have to block the answer.
+    """
+    return max(5, int(batch) // 4)
+
+
 def resolve_threads(history: int, batch: int, max_messages: int) -> tuple:
     """(step, messages per compression) with auto values filled in."""
     batch = int(batch) or threads_batch(history)

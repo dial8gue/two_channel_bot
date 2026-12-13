@@ -1192,3 +1192,109 @@ async def test_empty_guest_profile_keeps_the_global_call():
     )
 
     assert openai_client.answer_question_simple.call_args.kwargs == {}
+
+
+# --------------------------------------------------------------------------- #
+# Stickers and GIFs (shared with /ask)                                        #
+# --------------------------------------------------------------------------- #
+
+
+def _make_sticker(file_unique_id: str, *, animated: bool = False):
+    sticker = MagicMock()
+    sticker.file_id = f"fid-{file_unique_id}"
+    sticker.file_unique_id = file_unique_id
+    sticker.file_size = 1000
+    sticker.is_animated = animated
+    sticker.is_video = False
+    if animated:
+        thumb = MagicMock()
+        thumb.file_id = f"thumb-{file_unique_id}"
+        thumb.file_unique_id = f"thumb-{file_unique_id}"
+        thumb.file_size = 100
+        sticker.thumbnail = thumb
+    return sticker
+
+
+async def _run_media_handler(message, openai_client):
+    from bot.routers.ask_router import clear_media_description_cache
+
+    clear_media_description_cache()
+
+    async def fake_download(_file, destination):
+        destination.write(b"RIFF\x00\x00\x00\x00WEBP")
+    message.bot.download = AsyncMock(side_effect=fake_download)
+
+    await _extract_handler(create_guest_router(_make_config()))(
+        message=message, bot=_make_bot(username="mybot"),
+        openai_client=openai_client, admin_service=_make_admin_service(),
+        debounce_manager=_make_debounce_manager(), config=_make_config(),
+    )
+    return openai_client.answer_question_simple.call_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_guest_describes_sticker_without_text():
+    from openai_client.prompts import STICKER_DESCRIPTION_SYSTEM_PROMPT
+
+    message = _make_message(text=None, sticker=_make_sticker("st-1"))
+    openai_client = _make_openai_client(
+        vision_enabled=True, describe_image_result="Кот показывает большой палец.",
+    )
+
+    asked = await _run_media_handler(message, openai_client)
+
+    kwargs = openai_client.describe_image.call_args.kwargs
+    assert kwargs["system_prompt"] == STICKER_DESCRIPTION_SYSTEM_PROMPT
+    assert kwargs["mime_type"] == "image/webp"
+    assert "Стикер. Предположительное описание: Кот показывает большой палец." in asked
+    assert "Что на этом изображении" in asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_guest_describes_animated_sticker_in_reply_by_preview():
+    replied = MagicMock()
+    replied.photo = []
+    replied.text = None
+    replied.caption = None
+    replied.sticker = _make_sticker("st-2", animated=True)
+    message = _make_message(text="@mybot что это значит?", reply_to_message=replied)
+    openai_client = _make_openai_client(vision_enabled=True, describe_image_result="Смеющийся пёс.")
+
+    asked = await _run_media_handler(message, openai_client)
+
+    downloaded = message.bot.download.call_args.args[0]
+    assert downloaded is replied.sticker.thumbnail
+    assert "Смеющийся пёс." in asked
+    assert "что это значит?" in asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_guest_describes_gif_by_preview():
+    animation = MagicMock()
+    thumb = MagicMock()
+    thumb.file_unique_id = "gif-thumb-1"
+    thumb.file_size = 100
+    animation.thumbnail = thumb
+    message = _make_message(text=None, animation=animation)
+    openai_client = _make_openai_client(vision_enabled=True, describe_image_result="Танцующий кот.")
+
+    asked = await _run_media_handler(message, openai_client)
+
+    assert message.bot.download.call_args.args[0] is thumb
+    assert "GIF (виден только один кадр)" in asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_guest_sticker_without_vision_does_not_invent_a_picture():
+    message = _make_message(text=None, sticker=_make_sticker("st-3"))
+    openai_client = _make_openai_client(vision_enabled=False)
+
+    asked = await _run_media_handler(message, openai_client)
+
+    openai_client.describe_image.assert_not_awaited()
+    assert "Что на этом изображении" not in asked
+    assert "не выдумывая содержимое" in asked

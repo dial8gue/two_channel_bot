@@ -59,12 +59,11 @@ TEXT_GROUP_LANGUAGE = (
 TEXT_COOLDOWN = "⏳ Подожди {seconds} сек."
 # Under a group article: who asked for it (a "More" press is anonymous otherwise)
 TEXT_REQUESTED_BY = "🙋 По запросу {name}"
-TEXT_GUEST_LANGUAGE = (
-    "Язык статей выбирается в личном чате с ботом: /wiki_lang. "
-    "Статья на другом языке: /wiki и код языка, например /wiki en."
-)
-# Guest query text (the bot's mention already removed): "/wiki", "/wiki en", "/wiki_lang"
-GUEST_COMMAND = re.compile(r"^/(wiki|wiki_lang)(?:@\w+)?(?:\s+(.*))?$", re.DOTALL | re.IGNORECASE)
+# Guest query text (the bot's mention already removed): "/wiki", "/wiki en"
+GUEST_COMMAND = re.compile(r"^/wiki(?:@\w+)?(?:\s+(.*))?$", re.DOTALL | re.IGNORECASE)
+# Name Telegram gives a private topic opened by /wiki
+COMMAND_TOPIC_NAME = re.compile(r"^/wiki(?:@\w+)?(?:\s|$)", re.IGNORECASE)
+TOPIC_TITLE = "📖 Википедия"
 BUTTON_MORE = "🎲 Ещё"
 BUTTON_ARTICLE = "🎲 Статья"
 BUTTON_LANGUAGE = "🌍 Язык"
@@ -265,29 +264,6 @@ class WikipediaHandlers:
         language = await chat_language(message.chat, message.from_user, settings_service, self.storage)
         await self.send_article(message, language, requester=message.from_user)
 
-    async def wiki_language(self, message: Message, command: Optional[CommandObject]) -> None:
-        if message.chat.type != ChatType.PRIVATE or message.from_user is None:
-            await message.answer(TEXT_GROUP_LANGUAGE, parse_mode=None)
-            return
-        argument = _normalize(command.args if command else None)
-        if argument:
-            if argument not in LANGUAGE_NAMES:
-                await message.answer(
-                    TEXT_UNKNOWN_LANGUAGE.format(codes=", ".join(LANGUAGE_NAMES)), parse_mode=None,
-                )
-                return
-            await self.storage.set(message.from_user.id, LANGUAGE_STORAGE_KEY, argument)
-            await message.answer(
-                TEXT_LANGUAGE_SET.format(language=LANGUAGE_NAMES[argument]),
-                reply_markup=self._article_button(), parse_mode=None,
-            )
-            return
-        current = await user_language(self.storage, message.from_user)
-        await message.answer(
-            TEXT_PICK_LANGUAGE.format(language=LANGUAGE_NAMES[current]),
-            reply_markup=languages_keyboard(current), parse_mode=None,
-        )
-
     async def guest(self, message: Message, text: str, settings_service) -> bool:
         """
         Guest Mode: "@bot /wiki [code]" in a chat without the bot. One reply per
@@ -296,10 +272,7 @@ class WikipediaHandlers:
         match = GUEST_COMMAND.match(text or "")
         if match is None or settings_service is None or not settings_service.get(GUEST_KEY):
             return False
-        if match.group(1) == "wiki_lang":
-            await _answer_guest(message, TEXT_GUEST_LANGUAGE)
-            return True
-        argument = _normalize(match.group(2))
+        argument = _normalize(match.group(1))
         if argument and argument not in LANGUAGE_NAMES:
             await _answer_guest(message, TEXT_UNKNOWN_LANGUAGE.format(codes=", ".join(LANGUAGE_NAMES)))
             return True
@@ -323,6 +296,31 @@ class WikipediaHandlers:
         await _answer_guest(message, article_text(article), html=True, preview_url=article.url)
         logger.info("Wikipedia article sent to a guest query", extra={"language": language})
         return True
+
+    async def name_topic(self, message: Message, thread_service=None) -> None:
+        """
+        In topic mode the Telegram client opens a new topic for /wiki sent
+        from the main input and names it after the command ("/wiki"). Such a
+        topic gets a readable name instead. Topics the user named, or that the
+        bot already renamed, are left alone (ThreadService.needs_title, which
+        also honours the "topic titles" setting of threads).
+        """
+        thread_id = message.message_thread_id
+        if thread_service is None or message.chat.type != ChatType.PRIVATE or thread_id is None:
+            return
+        chat_id = message.chat.id
+        try:
+            if not await thread_service.needs_title(chat_id, thread_id):
+                return
+            thread = await thread_service.get_thread(chat_id, thread_id)
+            if thread is None or not COMMAND_TOPIC_NAME.match(thread.title or ""):
+                return
+            await message.bot.edit_forum_topic(
+                chat_id=chat_id, message_thread_id=thread_id, name=TOPIC_TITLE,
+            )
+            await thread_service.set_title(chat_id, thread_id, TOPIC_TITLE, auto=True)
+        except Exception as e:
+            logger.warning(f"Failed to rename topic {thread_id} in {chat_id}: {e}")
 
     def _failure_text(self) -> str:
         """Why there is no article: the API's rate limit pause or a generic error."""
@@ -409,12 +407,11 @@ def create_wikipedia_router(context: PluginContext) -> Router:
         return is_enabled(message.chat, settings_service)
 
     @router.message(Command("wiki"), enabled)
-    async def on_wiki(message: Message, settings_service, command: CommandObject):
+    async def on_wiki(message: Message, settings_service, command: CommandObject,
+                      thread_service=None):
         await handlers.wiki(message, settings_service, command)
-
-    @router.message(Command("wiki_lang"), enabled)
-    async def on_wiki_language(message: Message, command: CommandObject):
-        await handlers.wiki_language(message, command)
+        # After the answer: the topic Telegram opened for the command is registered by now
+        await handlers.name_topic(message, thread_service)
 
     @router.callback_query(lambda callback: parse_more(callback.data)[0])
     async def on_more(callback: CallbackQuery, settings_service, admin_service=None):

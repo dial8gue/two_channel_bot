@@ -21,7 +21,6 @@ Constraints imposed by the Telegram API (not ours):
 import logging
 import re
 import uuid
-from io import BytesIO
 from typing import Optional
 
 from aiogram import Router, Bot
@@ -31,6 +30,7 @@ from aiogram.types import (
     Message,
 )
 
+from bot.routers.ask_router import DEFAULT_IMAGE_QUESTION, _extract_image_description
 from config.settings import Config
 from openai_client.client import OpenAIClient, OpenAIClientError
 from services.admin_service import AdminService
@@ -76,42 +76,15 @@ async def _describe_image_if_any(
     message: Message, openai_client: OpenAIClient, overrides: Optional[dict] = None
 ) -> Optional[str]:
     """
-    Download and describe an image attached to the guest query or to the
+    Describe a photo, sticker or GIF attached to the guest query or to the
     replied message. Returns description text or None.
+
+    Reuses the /ask extraction logic, so stickers/GIFs share its description
+    cache (cleared from the admin panel).
     """
     if not (overrides or {}).get("vision_enabled", openai_client.vision_enabled):
         return None
-
-    photo_message: Optional[Message] = None
-    if message.photo:
-        photo_message = message
-    elif message.reply_to_message and message.reply_to_message.photo:
-        photo_message = message.reply_to_message
-
-    if not photo_message:
-        return None
-
-    try:
-        photo = photo_message.photo[-1]
-        logger.info(
-            "Downloading guest-query image for vision",
-            extra={
-                "file_id": photo.file_id,
-                "width": photo.width,
-                "height": photo.height,
-            },
-        )
-        buf = BytesIO()
-        await message.bot.download(photo, destination=buf)
-        # Keep the call identical to the global one when the profile is empty
-        extra = {"overrides": overrides} if overrides else {}
-        return await openai_client.describe_image(buf.getvalue(), **extra)
-    except OpenAIClientError as e:
-        logger.warning(f"Guest: failed to describe image: {e}")
-        return None
-    except Exception as e:
-        logger.error(f"Guest: unexpected error while describing image: {e}", exc_info=True)
-        return None
+    return await _extract_image_description(message, openai_client, overrides)
 
 
 async def _resolve_guest_debounce(
@@ -305,7 +278,7 @@ def create_guest_router(config: Config) -> Router:
             # If user replied to a bot message with only a photo / sticker,
             # fall back to a sensible default prompt.
             if not question and (message.photo or message.sticker or message.animation):
-                question = "Что на этом изображении?"
+                question = DEFAULT_IMAGE_QUESTION
 
             if not question:
                 logger.info(
@@ -319,6 +292,14 @@ def create_guest_router(config: Config) -> Router:
             #    replied-to message.
             overrides = _guest_overrides(settings_service)
             image_description = await _describe_image_if_any(message, openai_client, overrides)
+
+            # Same as /ask: without a description the default question would
+            # make the model invent a picture it never saw.
+            if question == DEFAULT_IMAGE_QUESTION and not image_description:
+                question = (
+                    "Пользователь прислал стикер, GIF или картинку, которую ты не видишь. "
+                    "Коротко отреагируй в своём стиле, не выдумывая содержимое."
+                )
 
             # 5) Extract the text of the replied-to message, if any.
             #    Telegram includes reply_to_message in guest_message updates

@@ -2,7 +2,7 @@
 Wikipedia plugin: a random Wikipedia article on /wiki.
 
 Private chats and groups are switched on separately. In a private chat every
-user picks the article language (/wiki_lang or the button under an article);
+user picks the article language with the button under an article;
 in groups the language is a setting of the plugin (Russian by default) that
 the admin can change for a single group.
 """
@@ -56,8 +56,8 @@ plugin = Plugin(
         plugin_setting(
             PLUGIN_ID, "private_enabled", False,
             label="В личке", kind=KIND_BOOL,
-            help="Команды /wiki и /wiki_lang в личном чате с ботом для всех пользователей. "
-                 "Язык статей каждый выбирает себе сам.",
+            help="Команда /wiki в личном чате с ботом для всех пользователей. "
+                 "Язык статей каждый выбирает себе сам кнопкой «🌍 Язык» под статьёй.",
         ),
         plugin_setting(
             PLUGIN_ID, "private_cooldown_seconds", 3,
@@ -90,7 +90,7 @@ plugin = Plugin(
             PLUGIN_ID, "guest_enabled", False,
             label="В Guest Mode", kind=KIND_BOOL,
             help="«@бот /wiki» в чатах, где бота нет. Работает, только если включён Guest Mode. "
-                 "Язык — выбранный в личке через /wiki_lang, или разовый: /wiki en. "
+                 "Язык — выбранный в личке кнопкой «🌍 Язык», или разовый: /wiki en. "
                  "Статья приходит без кнопок.",
         ),
         plugin_setting(
@@ -106,6 +106,5 @@ plugin = Plugin(
     commands=(
         PluginCommand("wiki", "Случайная статья из Википедии",
                       private_key=PRIVATE_KEY, group_key=GROUP_KEY),
-        PluginCommand("wiki_lang", "Язык статей Википедии", private_key=PRIVATE_KEY),
     ),
 )

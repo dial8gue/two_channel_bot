@@ -4,6 +4,7 @@ OpenAI client for analyzing Telegram messages.
 import base64
 import logging
 import re
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional
@@ -34,6 +35,8 @@ from .prompts import (
     INITIATIVE_REPLY,
     INITIATIVE_SKIP,
     CHAT_SUMMARY_SYSTEM_PROMPT,
+    SUMMARY_COMPRESS_SYSTEM_PROMPT,
+    SUMMARY_SHORTER_NOTE,
     THREAD_SUMMARY_SYSTEM_PROMPT,
     THREAD_TITLE_SYSTEM_PROMPT,
 )
@@ -1791,11 +1794,36 @@ class OpenAIClient:
         skipped: bool = False,
         **options,
     ) -> tuple:
-        """Fold the next part of a group chat into its summary (see ``_summarize``)."""
+        """
+        Fold the next part of a group chat into its summary (see ``_summarize``).
+
+        The bot's own answers are cut to ``SUMMARY_BOT_TEXT_LIMIT`` characters:
+        they are long and would otherwise fill the summary with the bot's jokes.
+        Optional ``aliases`` / ``genders`` / ``reply_authors`` (as for answers)
+        tell the model the participants' real names and reply targets.
+        """
+        aliases = options.pop("aliases", None)
+        genders = options.pop("genders", None)
+        reply_authors = options.pop("reply_authors", None)
+        limit = self.SUMMARY_BOT_TEXT_LIMIT
+        shown = [
+            replace(m, text=m.text[:limit].rstrip() + "…")
+            if self.is_bot_message(m) and m.text and len(m.text) > limit else m
+            for m in messages
+        ]
+        people = "\n\n".join(
+            block for block in (build_aliases_block(aliases), build_genders_block(genders)) if block
+        )
         return await self._summarize(
             "summarize_chat", CHAT_SUMMARY_SYSTEM_PROMPT, previous,
-            self._format_messages_for_prompt(messages), skipped, **options
+            self._format_messages_for_prompt(shown, reply_authors), skipped,
+            people=people, **options
         )
+
+    # The bot's answers are cut to this many characters in a chat summary request
+    SUMMARY_BOT_TEXT_LIMIT = 250
+    # A summary longer than target * this gets a second, compressing pass
+    SUMMARY_OVERSIZE_RATIO = 1.5
 
     async def _summarize(
         self,
@@ -1808,9 +1836,15 @@ class OpenAIClient:
         reasoning_effort: Optional[str] = "none",
         max_tokens: int = 1500,
         overrides: Optional[Mapping[str, Any]] = None,
+        people: str = "",
     ) -> tuple:
         """
         Ask the model for an updated summary.
+
+        A summary cut by the output limit is never saved: the request is
+        repeated once with a smaller target, and if that is cut too the
+        result is None (the old summary stays). A summary much longer than
+        the target (``SUMMARY_OVERSIZE_RATIO``) gets a compressing pass.
 
         Args:
             model: Summary model; empty = the main model (with ``overrides``)
@@ -1818,6 +1852,7 @@ class OpenAIClient:
             max_tokens: Target size of the summary; the request allows twice
                 as much so the summary is not cut off
             overrides: Settings of the group or the threads profile
+            people: Optional block with participants' names for the user prompt
 
         Returns:
             (summary or None, total tokens). Never raises: a failed summary
@@ -1827,32 +1862,66 @@ class OpenAIClient:
             s = self.effective(overrides)
             effort = None if reasoning_effort in (None, "", "default") else reasoning_effort
             words = max(50, int(max_tokens) // 3)
-            request_kwargs = {
-                "model": model or s.model,
-                "messages": [
-                    {"role": "system", "content": system_template.format(words=words)},
-                    {"role": "user", "content": build_summary_user_prompt(previous, text, skipped)},
-                ],
-                "max_tokens": int(max_tokens) * 2,
-                "temperature": 0.3,
-            }
             body: dict = {}
             if effort:
                 body["reasoning"] = {"effort": effort}
             if not model:
                 # Provider routing belongs to the main model only
                 body.update(self._provider_body(s.providers))
-            if body:
-                request_kwargs["extra_body"] = body
-            response, content = await self._create_main_completion(
-                method, request_kwargs, effort, client=self._client_for(s)
+            client = self._client_for(s)
+
+            async def ask(method_name: str, system: str, user: str) -> tuple:
+                """(text or None, tokens, cut off by the limit)."""
+                request_kwargs = {
+                    "model": model or s.model,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    "max_tokens": int(max_tokens) * 2,
+                    "temperature": 0.3,
+                }
+                if body:
+                    request_kwargs["extra_body"] = dict(body)
+                response, content = await self._create_main_completion(
+                    method_name, request_kwargs, effort, client=client
+                )
+                usage = getattr(response, "usage", None)
+                used = getattr(usage, "total_tokens", 0) or 0
+                _, finish_reason, _ = self._answer_status(response)
+                return (content or "").strip() or None, used if isinstance(used, int) else 0, \
+                    finish_reason == "length"
+
+            text_out, tokens, cut = await ask(
+                method, system_template.format(words=words),
+                build_summary_user_prompt(previous, text, skipped, people=people),
             )
-            usage = getattr(response, "usage", None)
-            tokens = getattr(usage, "total_tokens", 0) or 0
-            if not isinstance(tokens, int):
-                tokens = 0
-            content = (content or "").strip() or None
-            return content, tokens
+            if cut:
+                # Never keep a cut summary: the newest part would be lost
+                shorter = max(50, words * 3 // 5)
+                logger.warning(f"{method}: summary hit the length limit, retrying with {shorter} words")
+                text_out, used, cut = await ask(
+                    method, system_template.format(words=shorter),
+                    build_summary_user_prompt(previous, text, skipped, people=people,
+                                              note=SUMMARY_SHORTER_NOTE.format(words=shorter)),
+                )
+                tokens += used
+                if cut:
+                    logger.error(f"{method}: summary cut off twice, keeping the old one")
+                    return None, tokens
+            current = len(text_out.split()) if text_out else 0
+            if current > words * self.SUMMARY_OVERSIZE_RATIO:
+                logger.info(f"{method}: summary has {current} words (target {words}), compressing")
+                system = SUMMARY_COMPRESS_SYSTEM_PROMPT.format(
+                    current=current, words=words,
+                    facts=max(4, words * 2 // 5 // 20), topics=max(3, words * 3 // 5 // 30),
+                )
+                short, used, cut = await ask(f"{method} compress", system, text_out)
+                tokens += used
+                if short and not cut and len(short.split()) < current:
+                    logger.info(f"{method}: compressed to {len(short.split())} words")
+                    text_out = short
+            return text_out, tokens
         except Exception as e:
             logger.error(f"{method} failed: {e}", exc_info=True)
             return None, 0
