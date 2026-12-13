@@ -58,7 +58,7 @@ TEXT_GROUP_LANGUAGE = (
 )
 TEXT_COOLDOWN = "⏳ Подожди {seconds} сек."
 # Under a group article: who asked for it (a "More" press is anonymous otherwise)
-TEXT_REQUESTED_BY = "🙋 По запросу: {name}"
+TEXT_REQUESTED_BY = "🙋 По запросу {name}"
 TEXT_GUEST_LANGUAGE = (
     "Язык статей выбирается в личном чате с ботом: /wiki_lang. "
     "Статья на другом языке: /wiki и код языка, например /wiki en."
@@ -104,14 +104,18 @@ async def chat_language(chat: Chat, user: Optional[User], settings_service,
     return language if language in LANGUAGE_NAMES else DEFAULT_LANGUAGE
 
 
-def article_text(article: WikipediaArticle) -> str:
+def article_text(article: WikipediaArticle, requester: str = "") -> str:
+    """Article in HTML; ``requester`` (groups) goes right above the link."""
     extract = article.extract
     if len(extract) > MAX_EXTRACT_LENGTH:
         extract = extract[:MAX_EXTRACT_LENGTH].rsplit(" ", 1)[0] + "…"
     parts = [f"<b>{escape(article.title)}</b>"]
     if extract:
         parts.append(escape(extract))
-    parts.append(f'<a href="{escape(article.url, quote=True)}">{BUTTON_READ}</a>')
+    link = f'<a href="{escape(article.url, quote=True)}">{BUTTON_READ}</a>'
+    if requester:
+        link = TEXT_REQUESTED_BY.format(name=escape(requester)) + "\n" + link
+    parts.append(link)
     return "\n\n".join(parts)
 
 
@@ -230,14 +234,11 @@ class WikipediaHandlers:
         if article is None:
             text = self._failure_text()
             if name:
-                text += "\n\n" + TEXT_REQUESTED_BY.format(name=name)
+                text += "\n" + TEXT_REQUESTED_BY.format(name=name)
             await message.answer(text, reply_markup=keyboard, parse_mode=None)
             return
-        text = article_text(article)
-        if name:
-            text += "\n\n" + TEXT_REQUESTED_BY.format(name=escape(name))
         await message.answer(
-            text,
+            article_text(article, name),
             parse_mode=ParseMode.HTML,
             reply_markup=keyboard,
             link_preview_options=LinkPreviewOptions(is_disabled=False, url=article.url),

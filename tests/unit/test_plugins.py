@@ -334,12 +334,15 @@ class TestWikipediaHandlers:
         await handlers.more(callback, settings)
         text = message.answer.await_args.args[0]
         # The presser, not the author of the bot's message; plain escaped name, no mention link
-        assert text.endswith("\n\n" + wiki.TEXT_REQUESTED_BY.format(name="Bob &lt;x&gt;"))
+        assert text.endswith(
+            "Text &lt;i&gt;\n\n🙋 По запросу Bob &lt;x&gt;\n"
+            '<a href="https://ru.wikipedia.org/wiki/A">Читать полностью</a>'
+        )
         assert "tg://" not in text
 
         group_message = _message(chat=_chat(OTHER_GROUP, "group"))
         await handlers.wiki(group_message, settings)
-        assert group_message.answer.await_args.args[0].endswith("🙋 По запросу: Alice")
+        assert "\n🙋 По запросу Alice\n<a " in group_message.answer.await_args.args[0]
         private = _message()
         await handlers.wiki(private, settings)
         assert "По запросу" not in private.answer.await_args.args[0]
@@ -349,7 +352,7 @@ class TestWikipediaHandlers:
         message = _message(chat=_chat(GROUP, "supergroup"))
         await handlers.wiki(message, _settings())
         assert message.answer.await_args.args[0] == (
-            wiki.TEXT_FETCH_ERROR + "\n\n" + wiki.TEXT_REQUESTED_BY.format(name="Alice")
+            wiki.TEXT_FETCH_ERROR + "\n🙋 По запросу Alice"
         )
 
     def test_parse_more(self):
