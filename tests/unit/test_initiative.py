@@ -595,6 +595,82 @@ class TestActivityTrigger:
 
 
 @pytest.mark.unit
+class TestRevive:
+    def _env(self, **config):
+        # Long intervals: the regular schedule does not interfere
+        values = dict(initiative_revive_hours=3, initiative_trigger="activity",
+                      initiative_active_hours="0-24", initiative_interval_min=1000,
+                      initiative_interval_max=1000)
+        values.update(config)
+        env = _service(**values)
+        env.repo.other_last = NOON - timedelta(hours=4)
+        return env
+
+    async def _tick(self, env, now=NOON):
+        await env.service.tick(now=now)
+        task = env.service._tasks.get(("revive", GROUP))
+        if task:
+            await task
+
+    async def test_writes_once_into_a_long_silence(self):
+        env = self._env()
+        await self._tick(env)
+        env.sender.assert_awaited_once()
+        kwargs = env.client.write_initiative.await_args.kwargs
+        assert kwargs["action"] == "post" and round(kwargs["silence_hours"]) == 4
+        [entry] = env.repo.log
+        assert entry.requested == ini.REVIVE and entry.result == ini.SENT
+        # The regular schedule is kept; the message counts to the daily limit
+        state = env.repo.rows[GROUP]
+        assert state.day_count == 1 and state.next_at is not None
+        # Still silent: no second attempt
+        await self._tick(env, NOON + timedelta(hours=5))
+        env.sender.assert_awaited_once()
+        # People wrote and fell silent again: one more (to another person than last time)
+        env.repo.other_last = NOON + timedelta(hours=1)
+        env.client.write_initiative.return_value = {"action": "reply", "reply_to": 1, "text": "т"}
+        await self._tick(env, NOON + timedelta(hours=5))
+        assert env.sender.await_count == 2
+
+    async def test_model_silence_also_counts_as_a_try(self):
+        env = self._env(decision={"action": "skip", "reply_to": None, "text": ""})
+        await self._tick(env)
+        await self._tick(env, NOON + timedelta(minutes=1))
+        assert env.client.write_initiative.await_count == 1
+
+    @pytest.mark.parametrize("config", [
+        {"initiative_revive_hours": 0},
+        {"initiative_revive_hours": 5},
+        {"initiative_active_hours": "13-20"},
+        {"initiative_enabled": False},
+    ])
+    async def test_conditions(self, config):
+        env = self._env(**config)
+        await self._tick(env)
+        env.client.write_initiative.assert_not_awaited()
+
+    async def test_daily_limit(self):
+        env = self._env(initiative_daily_limit=1)
+        env.repo.rows[GROUP] = InitiativeStateModel(chat_id=GROUP, day="2026-01-10", day_count=1)
+        await self._tick(env)
+        env.client.write_initiative.assert_not_awaited()
+
+    async def test_prompt(self):
+        client = _client('{"action": "post", "text": "ок"}')
+        await client.write_initiative([_message(1)], action="post", silence_hours=5.2)
+        user = _request(client)["messages"][1]["content"]
+        assert "оживить чат: участники молчат уже около 5 ч" in user
+        assert 'выбери "reply"' not in user
+
+    def test_history_mark(self):
+        from bot.initiative_text import history_item
+        from database.models import InitiativeLogModel
+        entry = InitiativeLogModel(chat_id=GROUP, created_at=NOON, result=ini.SENT,
+                                   requested=ini.REVIVE, text="т", message_id=5)
+        assert "оживление тишины" in history_item(entry, "", "UTC")["head"]
+
+
+@pytest.mark.unit
 class TestPreview:
     async def test_preview_sends_and_saves_nothing(self):
         env = _service(decision={"action": "reply", "reply_to": 2, "text": "реплика",

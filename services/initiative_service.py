@@ -78,7 +78,11 @@ INITIATIVE_KEYS = (
     "initiative_burst_minutes",
     "initiative_reactions_per_day",
     "initiative_excluded",
+    "initiative_revive_hours",
 )
+
+# History mark ("requested") of an attempt that livens up a silent chat
+REVIVE = "revive"
 
 # Settings of the schedule: changing one plans the next attempt anew
 SCHEDULE_KEYS = frozenset((
@@ -434,6 +438,7 @@ class InitiativeService:
                     await self._save(state)
                 continue
             await self._tick_reactions(chat_id, s, state, now)
+            await self._tick_revive(chat_id, s, state, now)
             if state.next_at is None or state.next_at > self._latest_next(now, s):
                 # Just switched on, or the intervals became much shorter
                 fresh = state.next_at is None
@@ -453,12 +458,13 @@ class InitiativeService:
             self._tasks[chat_id] = task
             task.add_done_callback(lambda _, cid=chat_id: self._tasks.pop(cid, None))
 
-    async def _scheduled_run(self, chat_id: int, now: datetime, reaction: bool = False) -> None:
+    async def _scheduled_run(self, chat_id: int, now: datetime, reaction: bool = False,
+                             revive: bool = False) -> None:
         try:
             if reaction:
                 await self.run_reaction(chat_id, now=now)
             else:
-                await self.run(chat_id, now=now)
+                await self.run(chat_id, now=now, revive=revive)
         except Exception as e:
             logger.error(f"Initiative run failed for {chat_id}: {e}", exc_info=True)
 
@@ -478,6 +484,31 @@ class InitiativeService:
         if state.next_reaction_at > now or key in self._tasks:
             return
         task = asyncio.create_task(self._scheduled_run(chat_id, now, reaction=True))
+        self._tasks[key] = task
+        task.add_done_callback(lambda _, k=key: self._tasks.pop(k, None))
+
+    async def _tick_revive(self, chat_id: int, s: SimpleNamespace,
+                           state: InitiativeStateModel, now: datetime) -> None:
+        """
+        People silent ``revive_hours``: one attempt to liven the chat up. The
+        next one only after new messages from people (the history keeps the mark).
+        """
+        hours = int(s.revive_hours or 0)
+        key = ("revive", chat_id)
+        if hours <= 0 or key in self._tasks or chat_id in self._tasks:
+            return
+        if self._lock(chat_id).locked() or not self.in_active_hours(now, s):
+            return
+        today = state.day_count if state.day == self._today(now, s) else 0
+        if int(s.daily_limit) > 0 and today >= int(s.daily_limit):
+            return
+        last = await self.repository.last_other_message_at(chat_id, self._bot_id())
+        if last is None or now - last < timedelta(hours=hours):
+            return
+        entries = await self.history(chat_id, 20)
+        if any(e.requested == REVIVE and e.created_at > last for e in entries):
+            return  # Already tried in this silence
+        task = asyncio.create_task(self._scheduled_run(chat_id, now, revive=True))
         self._tasks[key] = task
         task.add_done_callback(lambda _, k=key: self._tasks.pop(k, None))
 
@@ -519,7 +550,8 @@ class InitiativeService:
     # ------------------------------------------------------------------ #
 
     async def run(self, chat_id: int, force: bool = False,
-                  now: Optional[datetime] = None, preview: bool = False) -> InitiativeResult:
+                  now: Optional[datetime] = None, preview: bool = False,
+                  revive: bool = False) -> InitiativeResult:
         """
         One attempt in a group. ``force`` = started by the admin: the checks
         are skipped, the model may not stay silent and the schedule stays.
@@ -540,7 +572,8 @@ class InitiativeService:
             trace: Dict[str, Any] = {}
             try:
                 result = await self._attempt(chat_id, s, overrides, state, now,
-                                             force or preview, trace, preview=preview)
+                                             force or preview, trace, preview=preview,
+                                             revive=revive)
             except Exception as e:
                 logger.error(f"Initiative attempt failed in {chat_id}: {e}", exc_info=True)
                 result = InitiativeResult(FAILED_ERROR, preview=preview)
@@ -557,7 +590,8 @@ class InitiativeService:
                 state.last_post_at = now
             state.last_result = result.code
             state.last_run_at = now
-            if not force:
+            # Manual and reviving attempts keep the regular schedule
+            if not force and not revive:
                 state.next_at = self.next_time(now, s) if s.enabled else None
             await self._save(state)
             logger.info(
@@ -705,9 +739,17 @@ class InitiativeService:
     async def _attempt(self, chat_id: int, s: SimpleNamespace, overrides: Dict[str, Any],
                        state: InitiativeStateModel, now: datetime,
                        force: bool, trace: Optional[Dict[str, Any]] = None,
-                       preview: bool = False, reaction: bool = False) -> InitiativeResult:
+                       preview: bool = False, reaction: bool = False,
+                       revive: bool = False) -> InitiativeResult:
         trace = {} if trace is None else trace
-        if reaction:
+        silence_hours = None
+        if revive:
+            # The silence was checked by the scheduler
+            if not s.enabled:
+                return InitiativeResult(SKIP_DISABLED)
+            last = await self.repository.last_other_message_at(chat_id, self._bot_id())
+            silence_hours = (now - last).total_seconds() / 3600 if last else None
+        elif reaction:
             failed = await self._check_reaction(chat_id, s, state, now)
             if failed:
                 return InitiativeResult(failed)
@@ -742,7 +784,7 @@ class InitiativeService:
 
         if reaction and not targets:
             return InitiativeResult(SKIP_NO_MESSAGES)
-        action = INITIATIVE_REACT if reaction else self._action(s)
+        action = INITIATIVE_REACT if reaction else INITIATIVE_POST if revive else self._action(s)
         allow_skip = bool(s.allow_skip) and (not force or preview)
         recent_own = [e.text for e in own if e.result == SENT and e.text][:RECENT_OWN]
         extra = await self.analysis_service.prompt_people(messages, chat_id)
@@ -753,7 +795,8 @@ class InitiativeService:
                       or self.openai_client.get_inline_context_messages())
             memory = await summaries.get_summary(chat_id, window, overrides)
             summary = memory.summary if memory is not None else None
-        trace["requested"] = action
+        trace["requested"] = REVIVE if revive else action
+        extra_prompt = {"silence_hours": silence_hours} if revive else {}
         decision = await self.openai_client.write_initiative(
             messages,
             action=action,
@@ -767,6 +810,7 @@ class InitiativeService:
             allow_reply=s.mode != INITIATIVE_POST,
             recent_own=recent_own or None,
             blocked=blocked_lines or None,
+            **extra_prompt,
             **extra,
         )
         if decision is None:

@@ -1709,6 +1709,7 @@ class OpenAIClient:
         allow_reply: bool = True,
         recent_own: Optional[List[str]] = None,
         blocked: Optional[List[str]] = None,
+        silence_hours: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Ask the model for a message the bot writes into the chat on its own.
@@ -1744,7 +1745,7 @@ class OpenAIClient:
                 genders_block=build_genders_block(genders),
                 aliases_block=build_aliases_block(aliases),
                 allow_reply=allow_reply,
-                recent_own=recent_own, blocked=blocked,
+                recent_own=recent_own, blocked=blocked, silence_hours=silence_hours,
             )
             request_kwargs = {
                 "model": model or s.model,

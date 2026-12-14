@@ -1058,7 +1058,6 @@ EN = {
     'Новых сообщений': 'New messages',
     'Сколько сообщений людей должно появиться после прошлого сообщения бота. 0 — не проверять.': "How many messages from people must appear after the bot's previous message. 0 — do not check.",
     'Активность': 'Activity',
-    'Писать, только если кто-то писал за последние N минут. 0 — писать и в тишину, чтобы оживить чат.': 'Write only if someone wrote in the last N minutes. 0 — write into silence too, to liven up the chat.',
     'Пауза после бота': 'Pause after the bot',
     'Пропустить попытку, если бот недавно писал сам или отвечал на вопрос. 0 — не проверять.': 'Skip the attempt if the bot recently wrote on its own or answered a question. 0 — do not check.',
     'Сколько последних сообщений чата видит модель.': 'How many recent chat messages the model sees.',
@@ -1119,4 +1118,8 @@ EN = {
     'следующая {time}': 'next {time}',
     'Реакций в сутки': 'Reactions per day',
     'Эмодзи-реакции на чужие фразы сверх сообщений, по своему расписанию: равномерно в активные часы, только когда в чате кто-то писал за последние 15 минут. Не тратят попытки сообщений, суточный лимит и «Паузу после бота», порог оценки к ним не применяется. 0 — без реакций.': "Emoji reactions to other people's messages on top of the messages, on their own schedule: spread evenly over the active hours, only when someone wrote in the last 15 minutes. They use neither message attempts, nor the daily limit, nor the “Pause after the bot”, and the score threshold does not apply. 0 — no reactions.",
+    'оживление тишины': 'livening up the silence',
+    'Писать по расписанию, только если кто-то писал за последние N минут. 0 — не проверять. Для тихого чата удобнее «Оживлять тишину».': 'Write on schedule only if someone wrote in the last N minutes. 0 — do not check. For a silent chat “Liven up the silence” fits better.',
+    'Оживлять тишину': 'Liven up the silence',
+    'Если люди молчат столько часов, бот один раз пишет сам, чтобы оживить чат: подхватывает последнюю тему. Следующий раз — только после новых сообщений людей. Работает в активные часы и в пределах суточного лимита, при любом «Когда писать». 0 — не оживлять.': 'If people have been silent for this many hours, the bot writes once to liven the chat up: it picks up the last topic. The next time only after new messages from people. Works in the active hours and within the daily limit, with any “When to write”. 0 — do not liven up.',
 }

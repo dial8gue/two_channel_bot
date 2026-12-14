@@ -475,8 +475,8 @@ SETTINGS: List[SettingSpec] = [
         key="initiative_recent_window", label="Активность", section="initiative", kind=KIND_INT,
         getter=lambda t: _cfg(t, "initiative_recent_window"),
         setter=_set_attr("config", "initiative_recent_window"),
-        help="Писать, только если кто-то писал за последние N минут. "
-             "0 — писать и в тишину, чтобы оживить чат.",
+        help="Писать по расписанию, только если кто-то писал за последние N минут. "
+             "0 — не проверять. Для тихого чата удобнее «Оживлять тишину».",
         unit="мин", presets=(0, 15, 30, 60), min_value=0, max_value=_MINUTES_MAX,
         per_group=True,
     ),
@@ -570,6 +570,18 @@ SETTINGS: List[SettingSpec] = [
              "По оживлению — интервал становится минимальной паузой, а после неё бот ждёт, "
              "пока чат оживится («Оживление: сообщений» за «Оживление: минут»).",
         choices=(("timer", "По таймеру"), ("activity", "По оживлению чата")),
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_revive_hours", label="Оживлять тишину", section="initiative",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_revive_hours"),
+        setter=_set_attr("config", "initiative_revive_hours"),
+        help="Если люди молчат столько часов, бот один раз пишет сам, чтобы оживить чат: "
+             "подхватывает последнюю тему. Следующий раз — только после новых сообщений "
+             "людей. Работает в активные часы и в пределах суточного лимита, при любом "
+             "«Когда писать». 0 — не оживлять.",
+        unit="ч", presets=(0, 3, 6, 12, 24), min_value=0, max_value=7 * 24,
         per_group=True,
     ),
     SettingSpec(

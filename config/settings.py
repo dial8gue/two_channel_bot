@@ -163,6 +163,8 @@ class Config:
     initiative_burst_minutes: int = 10  # ... within this many minutes
     # Emoji reactions per day on top of the messages, own schedule; 0 = off
     initiative_reactions_per_day: int = 0
+    # People silent this many hours: the bot writes once to liven the chat up; 0 = off
+    initiative_revive_hours: int = 0
     # People the bot never answers or mentions on its own: @usernames or ids
     initiative_excluded: List[str] = field(default_factory=list)
 
@@ -440,6 +442,7 @@ class Config:
             "burst_messages": (1, 500),
             "burst_minutes": (1, 24 * 60),
             "reactions_per_day": (0, 100),
+            "revive_hours": (0, 7 * 24),
         }
         for name, (low, high) in limits.items():
             key = f"initiative_{name}"

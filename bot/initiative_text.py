@@ -146,6 +146,8 @@ def history_item(entry, title: str, zone: str, lang: str = LANG_RU,
         parts.append(f"{entry.score:g}/10")
     if entry.result == initiative.SENT:
         parts.append(tr("реплай", lang) if entry.reply_to else tr("сообщение", lang))
+    if entry.requested == initiative.REVIVE:
+        parts.append(tr("оживление тишины", lang))
     if entry.forced:
         parts.append(tr("вручную", lang))
     return {

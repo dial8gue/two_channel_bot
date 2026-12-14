@@ -457,6 +457,7 @@ def build_initiative_user_prompt(
     allow_reply: bool = True,
     recent_own: list[str] | None = None,
     blocked: list[str] | None = None,
+    silence_hours: float | None = None,
 ) -> str:
     """
     User prompt: the chat log and which kind of message is wanted now.
@@ -486,7 +487,13 @@ def build_initiative_user_prompt(
             "\nНЕ ОТВЕЧАЙ ЭТИМ УЧАСТНИКАМ, НЕ СТАВЬ ИМ РЕАКЦИЙ И НЕ УПОМИНАЙ ИХ:\n"
             + "\n".join(f"- {line}" for line in blocked)
         )
-    if action == INITIATIVE_REPLY:
+    if silence_hours is not None:
+        write = (f"оживить чат: участники молчат уже около {max(1, round(silence_hours))} ч. "
+                 "Напиши реплику, на которую захочется ответить: подхвати последнюю тему или "
+                 "что-то из резюме чата (action \"post\", понятную без реплая; можно \"reply\" "
+                 "на последнее сообщение). Правило про затухший разговор здесь не действует, "
+                 "но не пиши «чего молчите» и не жалуйся на тишину")
+    elif action == INITIATIVE_REPLY:
         write = "ответить на одно сообщение из лога (action \"reply\"), лучше на одно из последних"
     elif action == INITIATIVE_REACT:
         write = ("поставить эмодзи-реакцию на одно сообщение из лога (action \"react\"), "
@@ -498,7 +505,7 @@ def build_initiative_user_prompt(
         task = f"Реши: {write} или промолчать (action \"skip\"). Оба варианта равноправны."
     else:
         task = write[0].upper() + write[1:] + "."
-    if action == INITIATIVE_POST:
+    if action == INITIATIVE_POST and silence_hours is None:
         task += (" Если реплика отвечает на одну конкретную фразу, выбери \"reply\"."
                  if allow_reply else " Ответ на одну фразу не подходит: назови тему или участника.")
     parts.append(task)
