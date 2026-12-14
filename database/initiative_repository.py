@@ -16,7 +16,8 @@ from database.models import InitiativeLogModel, InitiativeStateModel
 
 logger = logging.getLogger(__name__)
 
-_COLUMNS = "chat_id, next_at, since, last_post_at, day, day_count, last_result, last_run_at"
+_COLUMNS = ("chat_id, next_at, since, last_post_at, day, day_count, last_result, last_run_at, "
+            "next_reaction_at, reaction_count")
 
 
 def _to_text(value: Optional[datetime]) -> Optional[str]:
@@ -61,6 +62,8 @@ def _row(row) -> InitiativeStateModel:
         day_count=row["day_count"] or 0,
         last_result=row["last_result"] or "",
         last_run_at=_from_text(row["last_run_at"]),
+        next_reaction_at=_from_text(row["next_reaction_at"]),
+        reaction_count=row["reaction_count"] or 0,
     )
 
 
@@ -80,7 +83,7 @@ class InitiativeRepository:
         try:
             await conn.execute(
                 f"""
-                INSERT INTO initiative_state ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO initiative_state ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(chat_id) DO UPDATE SET
                     next_at = excluded.next_at,
                     since = excluded.since,
@@ -88,12 +91,15 @@ class InitiativeRepository:
                     day = excluded.day,
                     day_count = excluded.day_count,
                     last_result = excluded.last_result,
-                    last_run_at = excluded.last_run_at
+                    last_run_at = excluded.last_run_at,
+                    next_reaction_at = excluded.next_reaction_at,
+                    reaction_count = excluded.reaction_count
                 """,
                 (
                     state.chat_id, _to_text(state.next_at), _to_text(state.since),
                     _to_text(state.last_post_at), state.day, state.day_count,
                     state.last_result, _to_text(state.last_run_at),
+                    _to_text(state.next_reaction_at), state.reaction_count,
                 ),
             )
             await conn.commit()

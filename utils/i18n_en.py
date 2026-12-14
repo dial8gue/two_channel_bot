@@ -1112,9 +1112,11 @@ EN = {
     'Для «По оживлению чата»: сколько сообщений людей должно появиться за «Оживление: минут».': 'For “When the chat livens up”: how many messages from people must appear within “Liveliness: minutes”.',
     'Оживление: минут': 'Liveliness: minutes',
     'Для «По оживлению чата»: за какое время считать сообщения.': 'For “When the chat livens up”: the time window to count messages in.',
-    'Доля реакций': 'Reaction share',
-    'Как часто вместо сообщения бот ставит эмодзи-реакцию на чью-то фразу. Реакции не входят в суточный лимит и в «Паузу после бота», порог оценки к ним не применяется. 0 — никогда.': "How often the bot puts an emoji reaction on someone's message instead of writing. Reactions count neither to the daily limit nor to the “Pause after the bot”, and the score threshold does not apply to them. 0 — never.",
     'Не трогать': 'Leave alone',
     'Кому бот сам не отвечает, не ставит реакции и кого не упоминает: @username или числовой id через запятую. На вопросы этим людям бот отвечает как обычно.': 'People the bot does not answer, react to or mention on its own: @username or numeric id, comma separated. The bot still answers their questions as usual.',
     'никого': 'nobody',
+    '😶 Реакции: сегодня {today}/{limit}': '😶 Reactions: today {today}/{limit}',
+    'следующая {time}': 'next {time}',
+    'Реакций в сутки': 'Reactions per day',
+    'Эмодзи-реакции на чужие фразы сверх сообщений, по своему расписанию: равномерно в активные часы, только когда в чате кто-то писал за последние 15 минут. Не тратят попытки сообщений, суточный лимит и «Паузу после бота», порог оценки к ним не применяется. 0 — без реакций.': "Emoji reactions to other people's messages on top of the messages, on their own schedule: spread evenly over the active hours, only when someone wrote in the last 15 minutes. They use neither message attempts, nor the daily limit, nor the “Pause after the bot”, and the score threshold does not apply. 0 — no reactions.",
 }

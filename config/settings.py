@@ -161,8 +161,8 @@ class Config:
     initiative_trigger: str = "timer"
     initiative_burst_messages: int = 8  # messages from people ...
     initiative_burst_minutes: int = 10  # ... within this many minutes
-    # % of attempts where the bot reacts to a message with an emoji instead of writing
-    initiative_reaction_share: int = 0
+    # Emoji reactions per day on top of the messages, own schedule; 0 = off
+    initiative_reactions_per_day: int = 0
     # People the bot never answers or mentions on its own: @usernames or ids
     initiative_excluded: List[str] = field(default_factory=list)
 
@@ -439,7 +439,7 @@ class Config:
             "min_score": (0, 10),
             "burst_messages": (1, 500),
             "burst_minutes": (1, 24 * 60),
-            "reaction_share": (0, 100),
+            "reactions_per_day": (0, 100),
         }
         for name, (low, high) in limits.items():
             key = f"initiative_{name}"

@@ -163,6 +163,9 @@ class InitiativeStateModel:
     # Result code of the last attempt (see services/initiative_service.py)
     last_result: str = ""
     last_run_at: Optional[datetime] = None
+    # Reactions: own schedule on top of the messages; reaction_count is of ``day``
+    next_reaction_at: Optional[datetime] = None
+    reaction_count: int = 0
 
 
 @dataclass

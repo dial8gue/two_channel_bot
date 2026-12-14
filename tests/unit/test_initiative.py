@@ -622,31 +622,85 @@ class TestPreview:
 
 @pytest.mark.unit
 class TestReactions:
-    async def test_reaction_instead_of_a_message(self):
-        env = _service(initiative_reaction_share=100, decision={
-            "action": "react", "reply_to": 2, "emoji": "🔥", "text": "", "score": 7, "reason": "r"})
-        result = await env.service.run(GROUP, now=NOON)
+    REACT = {"action": "react", "reply_to": 2, "emoji": "🔥", "text": "", "score": 7, "reason": "r"}
+
+    async def test_reaction_on_top_of_the_messages(self):
+        env = _service(initiative_reactions_per_day=5, decision=dict(self.REACT))
+        result = await env.service.run_reaction(GROUP, now=NOON)
         assert env.client.write_initiative.await_args.kwargs["action"] == "react"
         assert result.code == ini.REACTED
         env.reactor.assert_awaited_once_with(GROUP, 2, "🔥")
         env.sender.assert_not_awaited()
-        # Reactions count neither to the daily limit nor to the pause
         state = env.repo.rows[GROUP]
-        assert state.day_count == 0 and state.last_post_at is None
+        # Its own count and schedule; the messages' limit, pause and schedule stay
+        assert state.reaction_count == 1 and state.next_reaction_at > NOON
+        assert state.day_count == 0 and state.last_post_at is None and state.next_at is None
+        assert state.last_result == ""
         [entry] = env.repo.log
         assert entry.result == ini.REACTED and entry.text == "🔥" and entry.reply_to == 2
 
+    async def test_messages_never_ask_for_reactions(self):
+        env = _service(initiative_reactions_per_day=100)
+        for _ in range(5):
+            await env.service.run(GROUP, force=True, now=NOON)
+            assert env.client.write_initiative.await_args.kwargs["action"] in ("reply", "post")
+
+    async def test_reaction_checks(self):
+        env = _service(initiative_reactions_per_day=0, decision=dict(self.REACT))
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.SKIP_DISABLED
+        env = _service(initiative_reactions_per_day=1, decision=dict(self.REACT))
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.REACTED
+        later = NOON + timedelta(hours=1)
+        env.repo.other_last = later
+        assert (await env.service.run_reaction(GROUP, now=later)).code == ini.SKIP_LIMIT
+        env = _service(initiative_reactions_per_day=5, decision=dict(self.REACT))
+        env.repo.other_last = NOON - timedelta(minutes=16)
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.SKIP_QUIET
+        env = _service(initiative_reactions_per_day=5, initiative_active_hours="13-20",
+                       decision=dict(self.REACT))
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.SKIP_HOURS
+        env.client.write_initiative.assert_not_awaited()
+
+    async def test_reaction_slot_never_sends_a_message(self):
+        env = _service(initiative_reactions_per_day=5, decision={
+            "action": "reply", "reply_to": 2, "text": "текст"})
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.FAILED_EMPTY
+        env.sender.assert_not_awaited()
+
     async def test_threshold_does_not_apply_to_reactions(self):
-        env = _service(initiative_reaction_share=100, initiative_min_score=7, decision={
-            "action": "react", "reply_to": 2, "emoji": "🤡", "text": "", "score": 5, "reason": "r"})
-        assert (await env.service.run(GROUP, now=NOON)).code == ini.REACTED
+        env = _service(initiative_reactions_per_day=5, initiative_min_score=7,
+                       decision={**self.REACT, "emoji": "🤡", "score": 5})
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.REACTED
         env.reactor.assert_awaited_once_with(GROUP, 2, "🤡")
 
     async def test_reaction_to_an_unknown_message_fails(self):
-        env = _service(initiative_reaction_share=100, decision={
-            "action": "react", "reply_to": 3, "emoji": "🔥", "text": ""})
-        assert (await env.service.run(GROUP, now=NOON)).code == ini.FAILED_EMPTY
+        env = _service(initiative_reactions_per_day=5, decision={**self.REACT, "reply_to": 3})
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.FAILED_EMPTY
         env.reactor.assert_not_awaited()
+
+    async def test_tick_schedules_reactions_separately(self):
+        env = _service(initiative_reactions_per_day=13, initiative_active_hours="10-23",
+                       decision=dict(self.REACT))
+        await env.service.tick(now=NOON)
+        state = env.repo.rows[GROUP]
+        # 13 hours / 13 per day = 60 min on average, 30 to 90
+        assert NOON + timedelta(minutes=30) <= state.next_reaction_at <= NOON + timedelta(minutes=90)
+        assert state.next_at is not None
+        due = state.next_reaction_at + timedelta(seconds=1)
+        env.repo.other_last = due - timedelta(minutes=1)
+        await env.service.tick(now=due)
+        await env.service._tasks[("reaction", GROUP)]
+        env.reactor.assert_awaited_once()
+        # Off: the reaction schedule is cleared
+        env.service.config.initiative_reactions_per_day = 0
+        await env.service.tick(now=due)
+        assert env.repo.rows[GROUP].next_reaction_at is None
+
+    async def test_status_line(self):
+        env = _service(initiative_reactions_per_day=5, decision=dict(self.REACT))
+        await env.service.run_reaction(GROUP, now=NOON)
+        lines = status_lines(await env.service.status(GROUP, now=NOON))
+        assert any(line.startswith("😶 Реакции: сегодня 1/5, следующая ") for line in lines)
 
     async def test_reaction_prompt(self):
         client = _client('{"action": "react", "reply_to": 1, "emoji": "🤣"}')

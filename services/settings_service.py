@@ -592,14 +592,15 @@ SETTINGS: List[SettingSpec] = [
         per_group=True,
     ),
     SettingSpec(
-        key="initiative_reaction_share", label="Доля реакций", section="initiative",
+        key="initiative_reactions_per_day", label="Реакций в сутки", section="initiative",
         kind=KIND_INT,
-        getter=lambda t: _cfg(t, "initiative_reaction_share"),
-        setter=_set_attr("config", "initiative_reaction_share"),
-        help="Как часто вместо сообщения бот ставит эмодзи-реакцию на чью-то фразу. "
-             "Реакции не входят в суточный лимит и в «Паузу после бота», порог оценки "
-             "к ним не применяется. 0 — никогда.",
-        unit="%", presets=(0, 20, 40, 60), min_value=0, max_value=100,
+        getter=lambda t: _cfg(t, "initiative_reactions_per_day"),
+        setter=_set_attr("config", "initiative_reactions_per_day"),
+        help="Эмодзи-реакции на чужие фразы сверх сообщений, по своему расписанию: "
+             "равномерно в активные часы, только когда в чате кто-то писал за последние "
+             "15 минут. Не тратят попытки сообщений, суточный лимит и «Паузу после бота», "
+             "порог оценки к ним не применяется. 0 — без реакций.",
+        presets=(0, 3, 5, 10), min_value=0, max_value=100,
         per_group=True,
     ),
     SettingSpec(

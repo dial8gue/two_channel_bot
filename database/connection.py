@@ -225,6 +225,15 @@ class DatabaseConnection:
                     last_run_at TEXT
                 )
             """)
+            # Reactions have their own schedule on top of the messages (added later)
+            cursor = await conn.execute("PRAGMA table_info(initiative_state)")
+            columns = {row[1] for row in await cursor.fetchall()}
+            if "next_reaction_at" not in columns:
+                await conn.execute("ALTER TABLE initiative_state ADD COLUMN next_reaction_at TEXT")
+            if "reaction_count" not in columns:
+                await conn.execute(
+                    "ALTER TABLE initiative_state ADD COLUMN reaction_count INTEGER NOT NULL DEFAULT 0"
+                )
             # History of initiative attempts that reached the model (sent, silent,
             # failed); trimmed to the newest rows by InitiativeRepository
             await conn.execute("""

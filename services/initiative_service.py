@@ -17,7 +17,9 @@ scheduler (``run_forever``) wakes up every few seconds, and for a due group:
 
 With the activity trigger the interval is only a pause: after it the
 scheduler waits until the chat livens up (burst of messages from people).
-Instead of a message an attempt may set an emoji reaction (``reaction_share``).
+Emoji reactions (``reactions_per_day``) have their own schedule on top of the
+messages (``run_reaction``): spread over the active hours, only when people
+wrote recently, without the messages' limit, pause and score threshold.
 The bot never answers the same person twice in a row nor touches people from
 ``initiative_excluded``; the model also sees its last own messages against
 repeats. Changing a schedule setting plans the next attempt anew
@@ -74,7 +76,7 @@ INITIATIVE_KEYS = (
     "initiative_trigger",
     "initiative_burst_messages",
     "initiative_burst_minutes",
-    "initiative_reaction_share",
+    "initiative_reactions_per_day",
     "initiative_excluded",
 )
 
@@ -86,9 +88,13 @@ SCHEDULE_KEYS = frozenset((
     "initiative_active_hours",
     "initiative_timezone",
     "initiative_trigger",
+    "initiative_reactions_per_day",
 ))
 
 TRIGGER_ACTIVITY = "activity"
+
+# A reaction is set only when people wrote within this many minutes
+REACTION_FRESH_MINUTES = 15
 
 # The bot's last own messages given to the model against repeats
 RECENT_OWN = 5
@@ -272,6 +278,28 @@ class InitiativeService:
             minutes=self.rng.uniform(0, self._spread(s))
         )
 
+    def _reaction_gap(self, s: SimpleNamespace) -> float:
+        """Average minutes between reactions: the active hours split evenly."""
+        return window_minutes(*self._hours(s)) / max(1, int(s.reactions_per_day))
+
+    def next_reaction_time(self, now: datetime, s: SimpleNamespace) -> datetime:
+        """Random moment of the next reaction (0.5 to 1.5 average gaps), in the active hours."""
+        gap = self._reaction_gap(s)
+        candidate = now + timedelta(minutes=self.rng.uniform(gap * 0.5, gap * 1.5))
+        if self.in_active_hours(candidate, s):
+            return candidate
+        return self._opening_after(candidate, s) + timedelta(
+            minutes=self.rng.uniform(0, min(gap, window_minutes(*self._hours(s))))
+        )
+
+    def _latest_reaction(self, now: datetime, s: SimpleNamespace) -> datetime:
+        """Latest time ``next_reaction_time`` can give now."""
+        gap = self._reaction_gap(s)
+        latest = now + timedelta(minutes=gap * 1.5)
+        if not self.in_active_hours(latest, s):
+            latest = self._opening_after(latest, s)
+        return latest + timedelta(minutes=gap + 1)
+
     def _latest_next(self, now: datetime, s: SimpleNamespace) -> datetime:
         """Latest time ``next_time`` can give now: a later one is from older settings."""
         _, high = self._interval(s)
@@ -336,6 +364,9 @@ class InitiativeService:
                             and state.next_at <= now),
             "burst_messages": int(s.burst_messages),
             "burst_minutes": int(s.burst_minutes),
+            "reactions_per_day": int(s.reactions_per_day or 0),
+            "reactions_today": state.reaction_count if state.day == self._today(now, s) else 0,
+            "next_reaction_at": state.next_reaction_at if s.enabled else None,
         }
 
     async def on_setting_changed(self, key: Optional[str], chat_id: Optional[int]) -> None:
@@ -351,10 +382,13 @@ class InitiativeService:
         now = _utcnow()
         for target in targets:
             state = self._states.get(target)
-            if state is None or state.next_at is None:
+            if state is None or (state.next_at is None and state.next_reaction_at is None):
                 continue  # Not scheduled yet: the next tick plans it with the new values
             s = self.settings(target)
-            state.next_at = self.next_time(now, s) if s.enabled else None
+            if state.next_at is not None:
+                state.next_at = self.next_time(now, s) if s.enabled else None
+            # Reactions: planned anew on the next tick
+            state.next_reaction_at = None
             await self._save(state)
             logger.info(
                 "Initiative rescheduled after a settings change",
@@ -393,11 +427,13 @@ class InitiativeService:
             s = self.settings(chat_id)
             state = await self.state(chat_id)
             if not s.enabled or chat_id not in active:
-                if state.next_at is not None:
+                if state.next_at is not None or state.next_reaction_at is not None:
                     # Off: the schedule starts anew when it is switched on again
                     state.next_at = None
+                    state.next_reaction_at = None
                     await self._save(state)
                 continue
+            await self._tick_reactions(chat_id, s, state, now)
             if state.next_at is None or state.next_at > self._latest_next(now, s):
                 # Just switched on, or the intervals became much shorter
                 fresh = state.next_at is None
@@ -417,11 +453,61 @@ class InitiativeService:
             self._tasks[chat_id] = task
             task.add_done_callback(lambda _, cid=chat_id: self._tasks.pop(cid, None))
 
-    async def _scheduled_run(self, chat_id: int, now: datetime) -> None:
+    async def _scheduled_run(self, chat_id: int, now: datetime, reaction: bool = False) -> None:
         try:
-            await self.run(chat_id, now=now)
+            if reaction:
+                await self.run_reaction(chat_id, now=now)
+            else:
+                await self.run(chat_id, now=now)
         except Exception as e:
             logger.error(f"Initiative run failed for {chat_id}: {e}", exc_info=True)
+
+    async def _tick_reactions(self, chat_id: int, s: SimpleNamespace,
+                              state: InitiativeStateModel, now: datetime) -> None:
+        """Reactions: their own schedule, started like the messages."""
+        if int(s.reactions_per_day or 0) <= 0:
+            if state.next_reaction_at is not None:
+                state.next_reaction_at = None
+                await self._save(state)
+            return
+        if state.next_reaction_at is None or state.next_reaction_at > self._latest_reaction(now, s):
+            state.next_reaction_at = self.next_reaction_time(now, s)
+            await self._save(state)
+            return
+        key = ("reaction", chat_id)  # separate task slot of the group's reactions
+        if state.next_reaction_at > now or key in self._tasks:
+            return
+        task = asyncio.create_task(self._scheduled_run(chat_id, now, reaction=True))
+        self._tasks[key] = task
+        task.add_done_callback(lambda _, k=key: self._tasks.pop(k, None))
+
+    async def run_reaction(self, chat_id: int, now: Optional[datetime] = None) -> InitiativeResult:
+        """One scheduled reaction: checks of its own, then the model picks a message and an emoji."""
+        async with self._lock(chat_id):
+            now = now or _utcnow()
+            overrides = self.overrides(chat_id)
+            s = self.settings(chat_id, overrides)
+            state = await self.state(chat_id)
+            today = self._today(now, s)
+            if state.day != today:
+                state.day, state.day_count, state.reaction_count = today, 0, 0
+            trace: Dict[str, Any] = {}
+            try:
+                result = await self._attempt(chat_id, s, overrides, state, now, False, trace,
+                                             reaction=True)
+            except Exception as e:
+                logger.error(f"Initiative reaction failed in {chat_id}: {e}", exc_info=True)
+                result = InitiativeResult(FAILED_ERROR)
+            if trace:
+                await self._log(chat_id, now, result, trace, False)
+            if result.code == REACTED:
+                state.reaction_count += 1
+            state.next_reaction_at = (self.next_reaction_time(now, s)
+                                      if s.enabled and int(s.reactions_per_day or 0) > 0 else None)
+            await self._save(state)
+            logger.info("Initiative reaction finished",
+                        extra={"chat_id": chat_id, "result": result.code})
+            return result
 
     async def stop(self) -> None:
         """Cancel attempts that are still running (shutdown)."""
@@ -464,7 +550,7 @@ class InitiativeService:
                 await self._log(chat_id, now, result, trace, force)
             today = self._today(now, s)
             if state.day != today:
-                state.day, state.day_count = today, 0
+                state.day, state.day_count, state.reaction_count = today, 0, 0
             if result.sent:
                 # Reactions are light: they count neither to the limit nor to the pause
                 state.day_count += 1
@@ -547,6 +633,21 @@ class InitiativeService:
                 return SKIP_QUIET
         return None
 
+    async def _check_reaction(self, chat_id: int, s: SimpleNamespace,
+                              state: InitiativeStateModel, now: datetime) -> Optional[str]:
+        """Checks of a scheduled reaction: on, active hours, daily count, a fresh message."""
+        if not s.enabled or int(s.reactions_per_day or 0) <= 0:
+            return SKIP_DISABLED
+        if not self.in_active_hours(now, s):
+            return SKIP_HOURS
+        today = state.reaction_count if state.day == self._today(now, s) else 0
+        if today >= int(s.reactions_per_day):
+            return SKIP_LIMIT
+        last = await self.repository.last_other_message_at(chat_id, self._bot_id())
+        if last is None or now - last > timedelta(minutes=REACTION_FRESH_MINUTES):
+            return SKIP_QUIET
+        return None
+
     @staticmethod
     def _reply_target(decision: Dict[str, Any], s: SimpleNamespace, messages, people) -> Optional[int]:
         """
@@ -568,10 +669,7 @@ class InitiativeService:
         after = len(ids) - 1 - ids.index(reply_to)
         return reply_to if after > STALE_REPLY_AFTER else None
 
-    def _action(self, s: SimpleNamespace, can_react: bool = True) -> str:
-        share = max(0, min(100, int(s.reaction_share or 0)))
-        if can_react and share and self.rng.uniform(0, 100) < share:
-            return INITIATIVE_REACT
+    def _action(self, s: SimpleNamespace) -> str:
         if s.mode == INITIATIVE_REPLY:
             return INITIATIVE_REPLY
         if s.mode == INITIATIVE_POST:
@@ -607,9 +705,13 @@ class InitiativeService:
     async def _attempt(self, chat_id: int, s: SimpleNamespace, overrides: Dict[str, Any],
                        state: InitiativeStateModel, now: datetime,
                        force: bool, trace: Optional[Dict[str, Any]] = None,
-                       preview: bool = False) -> InitiativeResult:
+                       preview: bool = False, reaction: bool = False) -> InitiativeResult:
         trace = {} if trace is None else trace
-        if not force:
+        if reaction:
+            failed = await self._check_reaction(chat_id, s, state, now)
+            if failed:
+                return InitiativeResult(failed)
+        elif not force:
             if not s.enabled:
                 return InitiativeResult(SKIP_DISABLED)
             failed = await self._check(chat_id, s, state, now)
@@ -638,7 +740,9 @@ class InitiativeService:
             blocked_lines.append(f"{name}{note}")
         targets = [m for m in people if m.user_id not in names]
 
-        action = self._action(s, can_react=bool(targets))
+        if reaction and not targets:
+            return InitiativeResult(SKIP_NO_MESSAGES)
+        action = INITIATIVE_REACT if reaction else self._action(s)
         allow_skip = bool(s.allow_skip) and (not force or preview)
         recent_own = [e.text for e in own if e.result == SENT and e.text][:RECENT_OWN]
         extra = await self.analysis_service.prompt_people(messages, chat_id)
@@ -692,6 +796,9 @@ class InitiativeService:
 
         if decision["action"] == INITIATIVE_SKIP:
             return result(SKIP_MODEL)
+        if reaction and decision["action"] != INITIATIVE_REACT:
+            # A reaction slot never turns into a message
+            return result(FAILED_EMPTY)
         threshold = int(s.min_score or 0)
         # A missing score (the model ignored the field) does not block the message.
         # Reactions are light and get lower scores: the threshold is for messages only
