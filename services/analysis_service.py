@@ -4,6 +4,8 @@ Analysis service for analyzing messages using OpenAI.
 import logging
 import hashlib
 import json
+import time
+from collections import deque
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 
@@ -15,6 +17,10 @@ from utils.debounce_manager import DebounceManager
 
 
 logger = logging.getLogger(__name__)
+
+
+class FlameLimitError(Exception):
+    """The bot already answered this user too often in the flame window."""
 
 
 class AnalysisService:
@@ -35,7 +41,9 @@ class AnalysisService:
         analysis_period_hours: int,
         inline_debounce_seconds: int = 3600,
         user_gender_repository: Optional[UserGenderRepository] = None,
-        user_alias_repository: Optional[UserAliasRepository] = None
+        user_alias_repository: Optional[UserAliasRepository] = None,
+        inline_flame_limit: int = 0,
+        inline_flame_window_minutes: int = 10
     ):
         """
         Initialize analysis service.
@@ -51,6 +59,9 @@ class AnalysisService:
             inline_debounce_seconds: Minimum interval between inline questions for users
             user_gender_repository: Optional repository of user genders for prompts
             user_alias_repository: Optional repository of user names/nicknames for prompts
+            inline_flame_limit: Max answers to one user in a chat per flame window
+                (0 = no limit)
+            inline_flame_window_minutes: Flame window in minutes
         """
         self.message_repository = message_repository
         self.openai_client = openai_client
@@ -62,6 +73,10 @@ class AnalysisService:
         self.inline_debounce_seconds = inline_debounce_seconds
         self.user_gender_repository = user_gender_repository
         self.user_alias_repository = user_alias_repository
+        self.inline_flame_limit = inline_flame_limit
+        self.inline_flame_window_minutes = inline_flame_window_minutes
+        # Answer times per (chat_id, user_id) for the flame limit (in memory)
+        self._flame_answers: Dict[tuple, deque] = {}
         # Per-group settings: callable chat_id -> {setting key: value}.
         # Set in bot/main.py to SettingsService.group_overrides.
         self.group_overrides_provider: Optional[Callable[[int], Dict[str, Any]]] = None
@@ -467,6 +482,15 @@ class AnalysisService:
             
             overrides = self.group_overrides(chat_id)
 
+            # Flame limit (if not admin): checked before debounce so a skipped
+            # question does not start the debounce pause
+            if not bypass_debounce and self._flame_limited(chat_id, user_id, overrides):
+                logger.info(
+                    "Inline question skipped by flame limit",
+                    extra={"user_id": user_id, "chat_id": chat_id}
+                )
+                raise FlameLimitError()
+
             # Check debounce (if not admin)
             if not bypass_debounce:
                 can_execute, remaining = await self.debounce_manager.can_execute(
@@ -545,6 +569,7 @@ class AnalysisService:
                 image_description=image_description,
                 **answer_kwargs
             )
+            self._record_flame_answer(chat_id, user_id)
             
             logger.info(
                 "Question answer generated",
@@ -558,8 +583,8 @@ class AnalysisService:
             
             return answer
             
-        except ValueError:
-            # Re-raise debounce errors
+        except (ValueError, FlameLimitError):
+            # Re-raise debounce and flame limit errors
             raise
         except Exception as e:
             logger.error(
@@ -572,13 +597,46 @@ class AnalysisService:
                 exc_info=True
             )
             raise
-    
+
+    def _flame_settings(self, overrides: Dict[str, Any]) -> tuple:
+        """Effective (limit, window seconds) of the flame limit."""
+        limit = overrides.get("inline_flame_limit", self.inline_flame_limit)
+        minutes = overrides.get("inline_flame_window_minutes", self.inline_flame_window_minutes)
+        limit = limit if isinstance(limit, int) else 0
+        minutes = minutes if isinstance(minutes, int) and minutes > 0 else 10
+        return limit, minutes * 60
+
+    def _flame_limited(self, chat_id: int, user_id: int, overrides: Dict[str, Any]) -> bool:
+        """True when the bot already gave ``limit`` answers to the user within the window."""
+        limit, window = self._flame_settings(overrides)
+        if limit <= 0:
+            return False
+        times = self._flame_answers.get((chat_id, user_id))
+        if not times:
+            return False
+        cutoff = time.monotonic() - window
+        while times and times[0] < cutoff:
+            times.popleft()
+        return len(times) >= limit
+
+    def _record_flame_answer(self, chat_id: int, user_id: int) -> None:
+        """Remember an answer to the user for the flame limit."""
+        key = (chat_id, user_id)
+        times = self._flame_answers.get(key)
+        if times is None:
+            if len(self._flame_answers) > 1000:
+                # Drop stale users so the map does not grow forever
+                cutoff = time.monotonic() - 24 * 3600
+                self._flame_answers = {
+                    k: v for k, v in self._flame_answers.items() if v and v[-1] >= cutoff
+                }
+            times = self._flame_answers[key] = deque(maxlen=200)
+        times.append(time.monotonic())
 
 
-    
     # Group settings that change the analysis result: part of the cache key
     ANALYSIS_SETTING_KEYS = ("openai_model", "max_tokens", "temperature", "reasoning_effort",
-                             "analysis_persona")
+                             "analysis_persona", "analysis_format")
 
     def _generate_cache_key(
         self,

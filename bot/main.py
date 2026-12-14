@@ -162,6 +162,7 @@ async def main() -> None:
             inline_temperature=config.inline_temperature,
             providers=config.openrouter_providers,
         )
+        openai_client.set_name_opening_every(config.inline_name_opening_every)
         
         logger.info("Creating service instances...")
         message_service = MessageService(
@@ -180,7 +181,9 @@ async def main() -> None:
             analysis_period_hours=config.analysis_period_hours,
             inline_debounce_seconds=config.inline_debounce_seconds,
             user_gender_repository=user_gender_repository,
-            user_alias_repository=user_alias_repository
+            user_alias_repository=user_alias_repository,
+            inline_flame_limit=config.inline_flame_limit,
+            inline_flame_window_minutes=config.inline_flame_window_minutes
         )
 
         thread_user_repository = ThreadUserRepository(db_connection)

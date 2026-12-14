@@ -37,7 +37,8 @@ from .prompts import (
     INITIATIVE_SKIP,
     INITIATIVE_REACT,
     INITIATIVE_ALLOWED_REACTIONS,
-    CHAT_SUMMARY_SYSTEM_PROMPT,
+    PROMPT_TEXT_DEFAULTS,
+    PROMPT_TEXT_PLACEHOLDERS,
     SUMMARY_COMPRESS_SYSTEM_PROMPT,
     SUMMARY_SHORTER_NOTE,
     THREAD_SUMMARY_SYSTEM_PROMPT,
@@ -127,6 +128,12 @@ class OpenAIClient:
         self.simple_persona = self._normalize_persona(simple_persona, "")
         # Persona of the messages the bot writes on its own ("" = the main persona)
         self.initiative_persona = ""
+        # An answer may start with the addressee's name once in N answers (0 = never)
+        self.name_opening_every = 5
+        # Editable prompt texts (rules after the persona, analysis format, chat
+        # summary prompt): attribute = setting key, default = PROMPT_TEXT_DEFAULTS
+        for key, default in PROMPT_TEXT_DEFAULTS.items():
+            setattr(self, key, default)
         self.providers: list = self._normalize_providers(providers)
         logger.info(
             "OpenAI client initialized",
@@ -396,6 +403,25 @@ class OpenAIClient:
         """Return the persona of the bot's own messages ("" = the main persona)."""
         return self.initiative_persona
 
+    @classmethod
+    def _normalize_prompt_text(cls, key: str, value: Optional[str]) -> str:
+        """Editable prompt text: stripped, None/empty = the default of ``key``."""
+        text = cls._normalize_persona(value, PROMPT_TEXT_DEFAULTS[key])
+        for placeholder in PROMPT_TEXT_PLACEHOLDERS.get(key, ()):
+            if placeholder not in text:
+                raise ValueError(f"{key} must contain {placeholder}")
+        return text
+
+    def set_prompt_text(self, key: str, value: Optional[str]) -> None:
+        """Change an editable prompt text (see PROMPT_TEXT_DEFAULTS); empty = default."""
+        text = self._normalize_prompt_text(key, value)
+        setattr(self, key, text)
+        logger.info(f"{key} changed: {len(text)} chars, default={text == PROMPT_TEXT_DEFAULTS[key]}")
+
+    def get_prompt_text(self, key: str) -> str:
+        """Current editable prompt text."""
+        return getattr(self, key)
+
     def set_vision_max_tokens(self, value: int) -> None:
         """Change max_tokens used for vision image descriptions."""
         if value <= 0:
@@ -422,6 +448,17 @@ class OpenAIClient:
     def get_inline_context_messages(self) -> int:
         """Return N: messages before/after the quote (or last N) used as /ask context."""
         return self.inline_context_messages
+
+    def set_name_opening_every(self, value: int) -> None:
+        """An answer may start with a name once in N answers; 0 = never."""
+        if value < 0:
+            raise ValueError("name_opening_every must be 0 or positive")
+        self.name_opening_every = int(value)
+        logger.info(f"name_opening_every changed: {self.name_opening_every}")
+
+    def get_name_opening_every(self) -> int:
+        """Once in how many answers an answer may start with a name (0 = never)."""
+        return self.name_opening_every
 
     # ------------------------------------------------------------------ #
     # Reasoning control (OpenRouter ``reasoning`` request parameter)     #
@@ -512,6 +549,7 @@ class OpenAIClient:
         "inline_temperature": "inline_temperature",
         "inline_reasoning_effort": "inline_reasoning_effort",
         "inline_context_messages": "inline_context_messages",
+        "inline_name_opening_every": "name_opening_every",
         "web_search_enabled": "web_search_enabled",
         "web_search_engine": "web_search_engine",
         "web_search_max_results": "web_search_max_results",
@@ -521,6 +559,8 @@ class OpenAIClient:
         "analysis_persona": "analysis_persona",
         "simple_persona": "simple_persona",
         "initiative_persona": "initiative_persona",
+        # Editable prompt texts (PROMPT_TEXT_DEFAULTS)
+        **{key: key for key in PROMPT_TEXT_DEFAULTS},
         # Connection: requests of the scope go through its own AsyncOpenAI client
         "openai_api_key": "_api_key",
         "openai_base_url": "_base_url",
@@ -554,6 +594,12 @@ class OpenAIClient:
                 value = self._normalize_persona(value, DEFAULT_ANALYSIS_PERSONA)
             elif attr in ("simple_persona", "initiative_persona"):
                 value = self._normalize_persona(value, "")
+            elif attr in PROMPT_TEXT_DEFAULTS:
+                try:
+                    value = self._normalize_prompt_text(attr, value)
+                except ValueError:
+                    # A broken saved text must not break requests: use the global one
+                    continue
             elif attr == "_base_url":
                 # "" = the standard OpenAI endpoint, like the global setting
                 value = (value or "").strip() or None
@@ -1050,7 +1096,8 @@ class OpenAIClient:
             prompt = build_analysis_user_prompt(
                 messages_text,
                 build_genders_block(genders),
-                build_aliases_block(aliases)
+                build_aliases_block(aliases),
+                format_rules=s.analysis_format
             )
             
             logger.info(
@@ -1311,7 +1358,11 @@ class OpenAIClient:
                 question, messages_text, reply_context, asking_user, image_description,
                 genders_block=build_genders_block(genders),
                 aliases_block=build_aliases_block(aliases),
-                chat_summary=chat_summary
+                chat_summary=chat_summary,
+                recent_openings=self._recent_bot_openings(messages),
+                name_opening=self._name_opening_allowed(
+                    messages, aliases, s.name_opening_every, asking_user
+                )
             )
             
             logger.info(
@@ -1328,7 +1379,8 @@ class OpenAIClient:
             response, answer = await self._create_main_completion("answer_question", dict(
                 model=s.model,
                 messages=[
-                    {"role": "system", "content": build_question_with_context_system_prompt(s.persona)},
+                    {"role": "system", "content": build_question_with_context_system_prompt(
+                        s.persona, s.answer_rules)},
                     {"role": "user", "content": prompt}
                 ],
                 max_tokens=s.inline_max_tokens,
@@ -1368,6 +1420,70 @@ class OpenAIClient:
             logger.error("Unexpected error while answering question", exc_info=True)
             raise OpenAIClientError(f"Ошибка: {str(e)}") from e
     
+    # How many of the bot's last answers and their first words go to the prompt
+    RECENT_OPENINGS_COUNT = 6
+    RECENT_OPENING_WORDS = 5
+
+    def _recent_bot_openings(self, messages: List[MessageModel]) -> List[str]:
+        """First words of the bot's last answers in ``messages`` (oldest first)."""
+        bot_id = self.bot_user_id
+        if not isinstance(bot_id, int):
+            return []
+        own = sorted(
+            (m for m in messages if m.user_id == bot_id and (m.text or "").strip()),
+            key=lambda m: m.timestamp,
+        )[-self.RECENT_OPENINGS_COUNT:]
+        openings = []
+        for msg in own:
+            words = msg.text.split()
+            opening = " ".join(words[:self.RECENT_OPENING_WORDS])
+            openings.append(opening + (" …" if len(words) > self.RECENT_OPENING_WORDS else ""))
+        return openings
+
+    # Separators after the first word of an answer ("Покер, ...", "Зови — ...")
+    _FIRST_WORD_END = re.compile(r"[\s,—–:;!?.…()\"«»]+")
+
+    @classmethod
+    def _starts_with_name(cls, text: str, names: set) -> bool:
+        """Whether ``text`` starts with one of ``names`` (lower case, without @)."""
+        head = (text or "").strip().lstrip("«\"'„“*_@ ")
+        first = cls._FIRST_WORD_END.split(head, 1)[0].lower().lstrip("@").replace("\\_", "_")
+        return bool(first) and first in names
+
+    def _name_opening_allowed(
+        self,
+        messages: List[MessageModel],
+        aliases: Optional[Dict[str, List[str]]],
+        every,
+        asking_user: Optional[str] = None,
+    ) -> bool:
+        """
+        Whether the answer may start with the addressee's name: once in ``every``
+        answers, i.e. none of the bot's last ``every - 1`` answers in ``messages``
+        started with a participant's name or nickname. 0 = never.
+        """
+        every = every if isinstance(every, int) else 5
+        if every <= 0:
+            return False
+        bot_id = self.bot_user_id
+        if every == 1 or not isinstance(bot_id, int):
+            return True
+        names = set()
+        for display, values in (aliases or {}).items():
+            names.add(str(display).lower().lstrip("@"))
+            names.update(str(v).lower() for v in values or ())
+        for msg in messages:
+            if msg.user_id != bot_id and msg.username:
+                names.add(msg.username.lower().lstrip("@"))
+        if asking_user:
+            names.add(asking_user.lower().lstrip("@"))
+        names.discard("")
+        own = sorted(
+            (m for m in messages if m.user_id == bot_id and (m.text or "").strip()),
+            key=lambda m: m.timestamp,
+        )[-(every - 1):]
+        return not any(self._starts_with_name(m.text, names) for m in own)
+
     def _get_context_messages_text(
         self,
         messages: List[MessageModel],
@@ -1467,7 +1583,7 @@ class OpenAIClient:
             # schema here is OpenRouter-specific (``type`` is a literal
             # "openrouter:web_search"), and the SDK would reject it in its
             # strict ``tools`` typing otherwise.
-            system_content = build_simple_question_system_prompt(s.simple_persona)
+            system_content = build_simple_question_system_prompt(s.simple_persona, s.simple_rules)
             genders_block = build_genders_block(genders)
             if genders_block:
                 system_content += "\n\n" + genders_block
@@ -1560,9 +1676,9 @@ class OpenAIClient:
         """
         try:
             s = self.effective(overrides)
-            system_content = build_thread_system_prompt(s.persona)
+            system_content = build_thread_system_prompt(s.persona, s.thread_rules)
             if s.web_search_enabled:
-                system_content += WEB_SEARCH_RULE_SUFFIX.replace("\n4. ", "\n5. ", 1)
+                system_content += WEB_SEARCH_RULE_SUFFIX
                 system_content += self._current_date_hint()
             if summary:
                 system_content += build_thread_summary_block(summary)
@@ -1753,7 +1869,8 @@ class OpenAIClient:
                     {"role": "system",
                      "content": build_initiative_system_prompt(
                          s.initiative_persona, allow_skip, allow_reply,
-                         allow_react=action == INITIATIVE_REACT)},
+                         allow_react=action == INITIATIVE_REACT,
+                         rules=s.initiative_rules)},
                     {"role": "user", "content": prompt},
                 ],
                 "max_tokens": int(max_tokens or s.inline_max_tokens),
@@ -1840,8 +1957,9 @@ class OpenAIClient:
         people = "\n\n".join(
             block for block in (build_aliases_block(aliases), build_genders_block(genders)) if block
         )
+        template = self.effective(options.get("overrides")).chat_summary_prompt
         return await self._summarize(
-            "summarize_chat", CHAT_SUMMARY_SYSTEM_PROMPT, previous,
+            "summarize_chat", template, previous,
             self._format_messages_for_prompt(shown, reply_authors), skipped,
             people=people, **options
         )
@@ -1919,7 +2037,7 @@ class OpenAIClient:
                     finish_reason == "length"
 
             text_out, tokens, cut = await ask(
-                method, system_template.format(words=words),
+                method, system_template.replace("{words}", str(words)),
                 build_summary_user_prompt(previous, text, skipped, people=people),
             )
             if cut:
@@ -1927,7 +2045,7 @@ class OpenAIClient:
                 shorter = max(50, words * 3 // 5)
                 logger.warning(f"{method}: summary hit the length limit, retrying with {shorter} words")
                 text_out, used, cut = await ask(
-                    method, system_template.format(words=shorter),
+                    method, system_template.replace("{words}", str(shorter)),
                     build_summary_user_prompt(previous, text, skipped, people=people,
                                               note=SUMMARY_SHORTER_NOTE.format(words=shorter)),
                 )

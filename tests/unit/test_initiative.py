@@ -84,7 +84,8 @@ class TestInitiativeSettings:
 
     def test_all_initiative_settings_are_per_group(self):
         specs = [spec for spec in SETTINGS_BY_KEY.values() if spec.section == "initiative"]
-        assert {spec.key for spec in specs} == set(ini.INITIATIVE_KEYS) | {"initiative_persona"}
+        assert {spec.key for spec in specs} == set(ini.INITIATIVE_KEYS) | {
+            "initiative_persona", "initiative_rules"}
         assert all(spec.per_group and not spec.per_thread and not spec.per_guest for spec in specs)
 
 

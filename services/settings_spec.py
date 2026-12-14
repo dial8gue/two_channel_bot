@@ -67,8 +67,9 @@ class SettingSpec:
     recommend: Optional[Callable[[Callable[[str], Any], str], Optional[Tuple[Any, str]]]] = None
     # Choice settings only: labels are shown as is, not translated (language names)
     native_choices: bool = False
-    # Str settings only: validator(text) -> normalized text, raises LocalizedError.
-    # Runs instead of the generic length / whitespace checks.
+    # Str and text settings: validator(text) -> normalized text, raises LocalizedError.
+    # For str it runs instead of the generic length / whitespace checks, for text
+    # after the length check.
     validator: Optional[Callable[[str], str]] = None
 
     @property

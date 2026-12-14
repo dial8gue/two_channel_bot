@@ -94,6 +94,11 @@ class Config:
     inline_reasoning_effort: Optional[str] = None
     # Chat messages before/after the quote (or last N) used as context for answers
     inline_context_messages: int = 10
+    # Flame limit: max answers to one user in a group per window (0 = off)
+    inline_flame_limit: int = 0
+    inline_flame_window_minutes: int = 10
+    # An answer may start with the addressee's name once in N answers (0 = never)
+    inline_name_opening_every: int = 5
     # Sampling temperatures: analysis (/analyze) and inline answers (/ask)
     temperature: float = 0.7
     inline_temperature: float = 0.7
@@ -232,6 +237,13 @@ class Config:
         else:
             inline_reasoning_effort = reasoning_effort
         inline_context_messages = cls._get_int_env("INLINE_CONTEXT_MESSAGES", default=10)
+        inline_flame_limit = cls._get_int_env("INLINE_FLAME_LIMIT", default=0)
+        if inline_flame_limit < 0:
+            raise ValueError("INLINE_FLAME_LIMIT must be 0 (off) or a positive number")
+        inline_flame_window_minutes = cls._get_int_env("INLINE_FLAME_WINDOW_MINUTES", default=10)
+        inline_name_opening_every = cls._get_int_env("INLINE_NAME_OPENING_EVERY", default=5)
+        if inline_name_opening_every < 0:
+            raise ValueError("INLINE_NAME_OPENING_EVERY must be 0 (never) or a positive number")
         temperature = cls._get_temperature_env("TEMPERATURE", default=0.7)
         inline_temperature = cls._get_temperature_env("INLINE_TEMPERATURE", default=0.7)
         openrouter_providers = cls.parse_providers(os.getenv("OPENROUTER_PROVIDERS"))
@@ -311,6 +323,7 @@ class Config:
         # Validate positive values
         cls._validate_positive("MAX_TOKENS", max_tokens)
         cls._validate_positive("INLINE_CONTEXT_MESSAGES", inline_context_messages)
+        cls._validate_positive("INLINE_FLAME_WINDOW_MINUTES", inline_flame_window_minutes)
         cls._validate_positive("STORAGE_PERIOD_HOURS", storage_period_hours)
         cls._validate_positive("ANALYSIS_PERIOD_HOURS", analysis_period_hours)
         cls._validate_positive("ANAL_PERIOD_HOURS", anal_period_hours)
@@ -383,6 +396,9 @@ class Config:
             reasoning_effort=reasoning_effort,
             inline_reasoning_effort=inline_reasoning_effort,
             inline_context_messages=inline_context_messages,
+            inline_flame_limit=inline_flame_limit,
+            inline_flame_window_minutes=inline_flame_window_minutes,
+            inline_name_opening_every=inline_name_opening_every,
             temperature=temperature,
             inline_temperature=inline_temperature,
             openrouter_providers=openrouter_providers,

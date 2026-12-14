@@ -79,7 +79,7 @@ class TestPrompts:
     def test_format_rules_survive_persona_change(self):
         prompt = build_analysis_system_prompt("x")
         assert "ПРАВИЛА ФОРМАТИРОВАНИЯ" in prompt
-        assert "НЕ БОЛЕЕ 5 предложений" in build_simple_question_system_prompt("x")
+        assert "до 5 предложений" in build_simple_question_system_prompt("x")
 
 
 @pytest.mark.unit

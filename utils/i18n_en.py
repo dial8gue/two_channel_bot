@@ -314,7 +314,9 @@ EN = {
     "Поиск в интернете через OpenRouter.": "Web search via OpenRouter.",
     "Ответы в чатах, где бота нет.": "Answers in chats the bot is not a member of.",
     "🎭 Персона": "🎭 Persona",
-    "Роль и стиль бота в системных промптах.": "The bot's role and style in system prompts.",
+    "🎭 Персона и правила": "🎭 Persona and rules",
+    "Роль, стиль и правила бота в системных промптах. Технические части промптов (формат лога, язык, упоминания) бот добавляет сам.":
+        "The bot's role, style and rules in system prompts. Technical parts of the prompts (log format, language, mentions) are added by the bot.",
     "🗄️ Данные": "🗄️ Data",
     "Сбор и хранение сообщений.": "Message collection and storage.",
     "🌍 Язык": "🌍 Language",
@@ -359,6 +361,16 @@ EN = {
     "Антиспам": "Anti-spam",
     "Пауза между вопросами одного пользователя.": "Pause between questions from one user.",
     "сек": "s",
+    "Лимит перепалки": "Flame limit",
+    "Имя в начале": "Name first",
+    "Ответ может начаться с имени собеседника не чаще одного раза за N ответов бота в чате. 1 — без ограничений, 0 — никогда.":
+        "An answer may start with the addressee's name at most once in N bot answers in the chat. 1 — no limit, 0 — never.",
+    "Сколько раз бот отвечает одному участнику за окно перепалки. Дальше он молчит и ставит реакцию 🥱, пока окно не пройдёт. Админа не касается. 0 — без лимита.":
+        "How many times the bot answers one member within the flame window. After that it stays silent and puts a 🥱 reaction until the window passes. Does not apply to the admin. 0 — no limit.",
+    "ответов": "answers",
+    "Окно перепалки": "Flame window",
+    "За какой период считаются ответы одному участнику для лимита перепалки.":
+        "Period in which answers to one member are counted for the flame limit.",
     "Распознавание": "Recognition",
     "Описывать картинки, стикеры и GIF для анализа и ответов.":
         "Describe images, stickers and GIFs for analysis and answers.",
@@ -388,11 +400,48 @@ EN = {
         "does not send guest requests.",
     "Пауза между гостевыми ответами одному пользователю.": "Pause between guest answers to one user.",
     "Основная": "Main",
-    "Характер и стиль бота в ответах на вопросы и в тредах. Формат и длина ответов не меняются.":
-        "The bot's character and style in answers and threads. Answer format and length stay the same.",
+    "Характер и стиль бота в ответах на вопросы и в тредах. Длина и правила ответов задаются отдельно.":
+        "The bot's character and style in answers and threads. Answer length and rules are set separately.",
     "Для анализа": "For analysis",
-    "Характер и стиль сводок /analyze. Структура сводки не меняется.":
-        "Character and style of /analyze summaries. The summary structure stays the same.",
+    "Характер и стиль сводок /analyze. Структура сводки задаётся отдельно.":
+        "Character and style of /analyze summaries. The summary structure is set separately.",
+    "Правила ответов в группе": "Group answer rules",
+    "Задача и правила ответов на вопросы, упоминания и реплаи в группе: длина, поведение в перепалке, повторы, начало ответа. Идут после основной персоны.":
+        "Task and rules of answers to questions, mentions and replies in a group: length, behavior in a quarrel, repeats, how an answer starts. They follow the main persona.",
+    "Формат сводки": "Summary format",
+    "Структура сводки /analyze: разделы, число тем, вайб-чек. Заголовки разделов выделяй *жирным*, как в тексте по умолчанию: бот отправляет сводку с Markdown.":
+        "Structure of the /analyze summary: sections, number of topics, vibe check. Make section titles *bold* as in the default text: the bot sends the summary with Markdown.",
+    "Правила общих вопросов": "General question rules",
+    "Правила ответов без контекста чата: общие вопросы в группах, личка и Guest Mode.":
+        "Rules of answers without the chat context: general questions in groups, private chat and Guest Mode.",
+    "Правила тредов": "Thread rules",
+    "Задача и правила ответов в личных темах (тредах): длина, стиль, цитаты.":
+        "Task and rules of answers in private topics (threads): length, style, quotes.",
+    "Правила": "Rules",
+    "Задача и правила сообщений, которые бот пишет сам: длина, темы, повторы. Формат ответа модели (JSON), выбор действия и молчание бот добавляет сам.":
+        "Task and rules of the messages the bot writes on its own: length, topics, repeats. The model's answer format (JSON), the choice of action and silence are added by the bot.",
+    "Промпт резюме": "Summary prompt",
+    "Что модель записывает в резюме чата и как. {words} — размер резюме в словах, его бот подставляет сам; не удаляй его.":
+        "What the model writes into the chat summary and how. {words} is the summary size in words, the bot fills it in; do not remove it.",
+    "В тексте должен остаться {placeholder}: туда бот подставляет число.":
+        "The text must keep {placeholder}: the bot puts a number there.",
+    "свой": "custom",
+    "стандартный": "default",
+    "текст по умолчанию": "default text",
+    "глобальный текст": "global text",
+    "Глобальный текст ({count} симв.):": "Global text ({count} chars):",
+    "↩️ Стандартный текст": "↩️ Default text",
+    "↩️ Возвращён стандартный текст": "↩️ Default text restored",
+    "↩️ Снова используется глобальный текст": "↩️ The global text is used again",
+    "📄 Текст по умолчанию": "📄 Default text",
+    "📄 Глобальный текст": "📄 Global text",
+    "📄 Показать текущий": "📄 Show current",
+    "Подставить в редактор": "Put into the editor",
+    "Вернуть глобальный текст?": "Restore the global text?",
+    "Вернуть стандартный текст?": "Restore the default text?",
+    "Сохранить для тредов": "Save for threads",
+    "Сохранить для Guest Mode": "Save for Guest Mode",
+    "Сохранить для группы": "Save for the group",
     "Для общих вопросов": "For general questions",
     "Ответы на вопросы без контекста чата: общие вопросы в группах, личка и Guest Mode. "
     "Пусто — как основная персона.":

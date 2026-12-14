@@ -5,12 +5,12 @@ import logging
 import re
 from collections import OrderedDict
 from aiogram import Router, Bot, F
-from aiogram.types import Message
+from aiogram.types import Message, ReactionTypeEmoji
 from aiogram.filters import Command
 from aiogram.enums import ChatType
 from aiogram.dispatcher.event.bases import SkipHandler
 
-from services.analysis_service import AnalysisService
+from services.analysis_service import AnalysisService, FlameLimitError
 from openai_client.client import OpenAIClient, OpenAIClientError
 from openai_client.prompts import STICKER_DESCRIPTION_SYSTEM_PROMPT
 from utils.message_formatter import MessageFormatter
@@ -22,6 +22,9 @@ from config.settings import Config
 logger = logging.getLogger(__name__)
 
 DEFAULT_IMAGE_QUESTION = "Что на этом изображении?"
+
+# Reaction instead of an answer when the flame limit is reached
+FLAME_LIMIT_REACTION = "🥱"
 
 # Global variable to store bot username
 _bot_username: str = ""
@@ -354,6 +357,14 @@ async def _handle_question(
             }
         )
         
+    except FlameLimitError:
+        # Flame limit: no answer, only a "bored" reaction on the message
+        stop_typing.set()
+        typing_task.cancel()
+        try:
+            await message.react([ReactionTypeEmoji(emoji=FLAME_LIMIT_REACTION)])
+        except Exception as e:
+            logger.debug(f"Failed to set flame limit reaction: {e}")
     except ValueError as e:
         # Stop typing indicator
         stop_typing.set()

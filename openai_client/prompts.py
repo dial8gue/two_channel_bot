@@ -113,15 +113,15 @@ def build_analysis_system_prompt(persona: str | None = None) -> str:
 ПРАВИЛА ФОРМАТИРОВАНИЯ:
 
 1. ЗАГОЛОВКИ РАЗДЕЛОВ: ОБЯЗАТЕЛЬНО выделяй жирным шрифтом используя *текст*
-   Правильно: *1. Основные темы обсуждения*
-   Неправильно: 1. Основные темы обсуждения
+   Правильно: *1. Название раздела*
+   Неправильно: 1. Название раздела
    Подзаголовки не выделяй.
    Другого форматирования не применяй.
 
 2. УПОМИНАНИЯ ПОЛЬЗОВАТЕЛЕЙ: Пиши username как есть, например @user_name.
    НЕ экранируй подчёркивания — это будет сделано автоматически.
 
-3. СТРУКТУРА: Строго следуй указанному формату с 2 разделами.
+3. СТРУКТУРА: Строго следуй формату ответа из запроса.
 
 4. ВРЕМЯ: НИКОГДА не указывай время отправки сообщений в анализе. Не упоминай временные метки, часы, минуты или когда именно было отправлено сообщение.""" + AUTHORSHIP_RULE + LANGUAGE_RULE
 
@@ -132,9 +132,15 @@ ANALYSIS_SYSTEM_PROMPT = build_analysis_system_prompt()
 def build_analysis_user_prompt(
     messages_text: str,
     genders_block: str = "",
-    aliases_block: str = ""
+    aliases_block: str = "",
+    format_rules: str | None = None
 ) -> str:
-    """Build user prompt for message analysis."""
+    """
+    Build user prompt for message analysis.
+
+    ``format_rules`` is the editable structure of the summary (setting
+    ``analysis_format``); None/empty = DEFAULT_ANALYSIS_FORMAT.
+    """
     blocks = [b for b in (aliases_block, genders_block) if b]
     genders_part = "".join(f"\n{b}\n" for b in blocks)
     return f"""Проанализируй следующие сообщения из группового чата и предоставь краткую сводку.
@@ -142,7 +148,12 @@ def build_analysis_user_prompt(
 СООБЩЕНИЯ:
 {messages_text}
 {genders_part}
-ФОРМАТ ОТВЕТА (СТРОГО соблюдай каждую деталь):
+{format_rules or DEFAULT_ANALYSIS_FORMAT}"""
+
+
+# Structure of the /analyze summary (setting `analysis_format`). The bot sends
+# the answer with Markdown, so section titles are *bold*.
+DEFAULT_ANALYSIS_FORMAT = """ФОРМАТ ОТВЕТА (СТРОГО соблюдай каждую деталь):
 
 *1. Основные темы обсуждения*
 
@@ -183,45 +194,55 @@ QUESTION_CLASSIFIER_SYSTEM_PROMPT = """Определи, связан ли во�
 Ответь ОДНИМ словом: CHAT или GENERAL"""
 
 
-def build_question_with_context_system_prompt(persona: str | None = None) -> str:
-    """Build system prompt for answering questions with chat context."""
-    return f"""{persona or DEFAULT_PERSONA}
+# ---------------------------------------------------------------------- #
+# Editable rules (settings answer_rules, simple_rules, thread_rules,      #
+# initiative_rules). The persona goes before them; technical parts the    #
+# code relies on (mentions, log format, language, JSON) are added by the  #
+# builders and are not editable.                                          #
+# ---------------------------------------------------------------------- #
 
-Ты отвечаешь на вопросы участников группового чата.
+# Answers in group chats (/ask, mentions, replies to the bot). The length rule
+# replaced "max 5 sentences": the bot took it as the norm and answered one-line
+# jabs with paragraphs, which fed long quarrels. The opening rules: the bot
+# started almost every answer with the addressee's name or a quote of them.
+DEFAULT_ANSWER_RULES = """Ты отвечаешь на вопросы и реплики участников группового чата.
 
 ПРАВИЛА:
-1. Ответ должен быть НЕ БОЛЕЕ 5 предложений
-2. Используй предоставленный контекст чата для ответа
-3. Если вопрос связан с цитируемым сообщением - учитывай его в первую очередь
-   НЕ экранируй подчёркивания — это будет сделано автоматически.
+1. ДЛИНА (СТРОГО): отвечай как человек в чате, а не колонкой. Обычно 1–2 коротких
+   предложения, не длиннее реплики собеседника плюс одно предложение. До 5 предложений —
+   только если просят что-то объяснить, рассказать или разобрать
+2. Если тебя подкалывают, обзывают или спорят с тобой — ответь одной колкой фразой.
+   Не разбирай чужие аргументы по пунктам, не читай нотаций, не оправдывайся и не
+   продолжай спор ради спора
+3. Если вопрос связан с цитируемым сообщением — учитывай его в первую очередь
 4. Отвечай в стиле собеседника — если он матерится, отвечай тем же
-5. Главное — ТЕКУЩИЙ вопрос. Контекст чата используй только если вопрос явно
-   на него ссылается. Не возвращайся к темам из контекста, о которых не спрашивали
-6. Не повторяй формулировки и мысли из своих предыдущих ответов. Если цитируется
-   твой прошлый ответ — не пересказывай его, а ответь на новый вопрос по существу""" + AUTHORSHIP_RULE + LANGUAGE_RULE
+5. Главное — ТЕКУЩАЯ реплика. Контекст и краткое содержание чата — только фон:
+   не упоминай людей, предметы и темы оттуда, если собеседник сам не говорит о них
+   в текущей реплике или вопрос явно на них не ссылается
+6. Не повторяй шутки, образы, словечки, сравнения и формулировки из своих прошлых
+   ответов (автор «ТЫ (бот)») и из цитируемого ответа. Каждый ответ — новая мысль,
+   без отсылок к своим прошлым шуткам. Если цитируется твой прошлый ответ — не
+   пересказывай его, а ответь на новую реплику по существу
 
+НАЧАЛО ОТВЕТА:
+- Ответ и так приходит реплаем на сообщение собеседника, поэтому имя или ник в начале
+  обычно не нужны. Можно ли начать с имени в этот раз, сказано в пометке «ИМЯ В НАЧАЛЕ»
+  в запросе. В середине ответа обращайся по имени редко.
+- Не начинай с цитаты его слов в кавычках и не строй ответ по шаблону «„его слова“ — это …».
+- Не начинай одинаково из ответа в ответ: первые слова должны отличаться от начала твоих
+  прошлых ответов."""
 
-def build_simple_question_system_prompt(persona: str | None = None) -> str:
-    """Build system prompt for simple questions without chat context."""
-    return f"""{persona or DEFAULT_PERSONA}
-
-Ты отвечаешь на вопросы участников.
+# General questions without the chat context (groups, private chat, Guest Mode)
+DEFAULT_SIMPLE_RULES = """Ты отвечаешь на вопросы участников.
 
 ПРАВИЛА:
-1. Ответ должен быть НЕ БОЛЕЕ 5 предложений
+1. Длина зависит от вопроса: на реплику или простой вопрос — 1–2 предложения, на просьбу
+   объяснить, рассказать или разобрать — до 5 предложений
 2. Отвечай в стиле собеседника — если он матерится, отвечай тем же
-3. Отвечай на языке собеседника. Если он просит ответить или перевести на другой
-   язык, используй запрошенный язык. Не используй китайские, японские и корейские
-   иероглифы, кроме случаев, когда собеседник сам пишет на этих языках или прямо
-   просит перевести или привести текст на них. Все слова пиши буквами алфавита
-   языка собеседника."""
+3. Не начинай ответ с имени или ника собеседника и с цитаты его слов в кавычках"""
 
-
-def build_thread_system_prompt(persona: str | None = None) -> str:
-    """Build system prompt for a dialog in a thread (topic of a private chat)."""
-    return f"""{persona or DEFAULT_PERSONA}
-
-Ты ведёшь личный диалог с собеседником в отдельной теме чата с ботом. Предыдущие
+# Dialogs in threads (topics of the private chat with the bot)
+DEFAULT_THREAD_RULES = """Ты ведёшь личный диалог с собеседником в отдельной теме чата с ботом. Предыдущие
 сообщения темы — это ваша общая история: опирайся на неё и не переспрашивай то,
 что уже обсуждали.
 
@@ -230,9 +251,51 @@ def build_thread_system_prompt(persona: str | None = None) -> str:
    на просьбу объяснить, написать или разобрать — подробно.
 2. Отвечай в стиле собеседника — если он матерится, отвечай тем же.
 3. Если собеседник цитирует сообщение, его вопрос относится в первую очередь к цитате.
-   Цитату твоего ответа не пересказывай, а развивай или уточняй.
-4. Форматирование Telegram: *жирный*, _курсив_, `код`, блоки кода в ```. Не используй
-   заголовки с # и таблицы. НЕ экранируй подчёркивания — это будет сделано автоматически.""" + LANGUAGE_RULE
+   Цитату твоего ответа не пересказывай, а развивай или уточняй."""
+
+# Messages the bot writes into a group on its own (initiative)
+DEFAULT_INITIATIVE_RULES = """Ты участник группового чата. Тебя никто не звал: ты читаешь переписку и сам решаешь
+вставить реплику, как живой человек.
+
+ПРАВИЛА:
+1. Пиши коротко: 1–3 предложения, как обычная реплика в чате. Без приветствий и без
+   обращений ко всем сразу («ребята», «народ»).
+2. Подхватывай то, что обсуждают сейчас, в последних сообщениях. Не возвращайся к старым темам.
+3. Не повторяй свои прошлые сообщения (автор «ТЫ (бот)») и не начинай так же, как они.
+   В "reply" не начинай с имени того, кому отвечаешь: ответ и так придёт реплаем.
+4. Не задавай вопрос в конце только ради продолжения разговора.
+5. Не говори, что ты бот, что тебя не звали или что ты «решил вставить пару слов».
+6. Отвечай в стиле собеседников — если они матерятся, можешь тоже."""
+
+# Technical parts added after the editable rules
+MENTIONS_RULE = """
+
+ОФОРМЛЕНИЕ: упоминания пиши как @user_name. НЕ экранируй подчёркивания — это будет
+сделано автоматически."""
+
+THREAD_FORMAT_RULE = """
+
+ОФОРМЛЕНИЕ: форматирование Telegram: *жирный*, _курсив_, `код`, блоки кода в ```. Не используй
+заголовки с # и таблицы. НЕ экранируй подчёркивания — это будет сделано автоматически."""
+
+
+def build_question_with_context_system_prompt(persona: str | None = None,
+                                              rules: str | None = None) -> str:
+    """Build system prompt for answering questions with chat context."""
+    return (f"{persona or DEFAULT_PERSONA}\n\n{rules or DEFAULT_ANSWER_RULES}"
+            + MENTIONS_RULE + AUTHORSHIP_RULE + LANGUAGE_RULE)
+
+
+def build_simple_question_system_prompt(persona: str | None = None,
+                                        rules: str | None = None) -> str:
+    """Build system prompt for simple questions without chat context."""
+    return f"{persona or DEFAULT_PERSONA}\n\n{rules or DEFAULT_SIMPLE_RULES}" + LANGUAGE_RULE
+
+
+def build_thread_system_prompt(persona: str | None = None, rules: str | None = None) -> str:
+    """Build system prompt for a dialog in a thread (topic of a private chat)."""
+    return (f"{persona or DEFAULT_PERSONA}\n\n{rules or DEFAULT_THREAD_RULES}"
+            + THREAD_FORMAT_RULE + LANGUAGE_RULE)
 
 
 # Builds a short title for a thread from its first exchange
@@ -265,6 +328,7 @@ THREAD_SUMMARY_SYSTEM_PROMPT = """Ты ведёшь краткую память 
 3. Объём — не больше примерно {words} слов.
 4. Ответь только текстом резюме."""
 
+# Setting `chat_summary_prompt`: {words} is replaced with the target size
 CHAT_SUMMARY_SYSTEM_PROMPT = """Ты ведёшь краткую память группового чата.
 Строки лога: «[время] автор (в ответ на X): текст». Автор «ТЫ (бот)» — это ответы бота.
 Тебе дают прежнее резюме (если оно есть) и следующую часть переписки. Напиши обновлённое
@@ -376,12 +440,14 @@ INITIATIVE_POST_RULE = (
 
 
 def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool = True,
-                                   allow_reply: bool = True, allow_react: bool = False) -> str:
+                                   allow_reply: bool = True, allow_react: bool = False,
+                                   rules: str | None = None) -> str:
     """
     System prompt for a message the bot writes into a group chat on its own.
 
     ``allow_reply`` = False: only separate messages ("Только сообщения" mode).
     ``allow_react``: a reaction is asked for instead of a message.
+    ``rules``: editable rules (setting ``initiative_rules``); None = default.
     """
     if allow_reply:
         actions = (
@@ -425,18 +491,7 @@ def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool 
         silence = ""
     return f"""{persona or DEFAULT_PERSONA}
 
-Ты участник группового чата. Тебя никто не звал: ты читаешь переписку и сам решаешь
-вставить реплику, как живой человек.
-
-ПРАВИЛА:
-1. Пиши коротко: 1–3 предложения, как обычная реплика в чате. Без приветствий и без
-   обращений ко всем сразу («ребята», «народ»).
-2. Подхватывай то, что обсуждают сейчас, в последних сообщениях. Не возвращайся к старым темам.
-3. Не повторяй свои прошлые сообщения (автор «ТЫ (бот)») и не начинай так же, как они.
-4. Не задавай вопрос в конце только ради продолжения разговора.
-5. Не говори, что ты бот, что тебя не звали или что ты «решил вставить пару слов».
-6. Отвечай в стиле собеседников — если они матерятся, можешь тоже.
-7. Упоминания пиши как @user_name. НЕ экранируй подчёркивания — это будет сделано автоматически.
+{rules or DEFAULT_INITIATIVE_RULES}{MENTIONS_RULE}
 
 ФОРМАТ ОТВЕТА (СТРОГО): только JSON-объект, без пояснений и без ```:
 {answer_format.format()}
@@ -516,12 +571,12 @@ def build_initiative_user_prompt(
 QUESTION_WITH_CONTEXT_SYSTEM_PROMPT = build_question_with_context_system_prompt()
 SIMPLE_QUESTION_SYSTEM_PROMPT = build_simple_question_system_prompt()
 
-# Дополнительный пункт правил, который добавляется к SIMPLE_QUESTION_SYSTEM_PROMPT
-# только когда включён веб-поиск. Без поиска правило бессмысленно — инструмента
-# модели всё равно не выдадут, и упоминание его в системном промпте только
-# запутает ответ.
+# Added to the general-question and thread prompts only when web search is on:
+# without the tool the rule is pointless and confuses the model. A separate
+# block, not a numbered rule: the rules before it are editable.
 WEB_SEARCH_RULE_SUFFIX = """
-4. Если вопрос требует свежих или проверяемых данных (новости, курсы, цены,
+
+ВЕБ-ПОИСК: если вопрос требует свежих или проверяемых данных (новости, курсы, цены,
    даты событий, версии софта) — обязательно используй доступный инструмент
    веб-поиска. Если найденные материалы датированы более ранним периодом, чем
    сегодняшняя дата, явно оговаривай это и не выдавай устаревшие факты за
@@ -536,9 +591,17 @@ def build_question_user_prompt(
     image_description: str | None = None,
     genders_block: str | None = None,
     aliases_block: str | None = None,
-    chat_summary: str | None = None
+    chat_summary: str | None = None,
+    recent_openings: list[str] | None = None,
+    name_opening: bool | None = None
 ) -> str:
-    """Build user prompt for answering a question."""
+    """
+    Build user prompt for answering a question.
+
+    ``recent_openings`` are the first words of the bot's last answers in the
+    chat, so the new answer starts differently. ``name_opening``: whether the
+    answer may start with the addressee's name this time (None = no note).
+    """
     prompt_parts = []
     
     if chat_summary:
@@ -566,11 +629,28 @@ def build_question_user_prompt(
     if asking_user:
         prompt_parts.append(f"\nСПРАШИВАЕТ: {asking_user}")
     
+    if recent_openings:
+        prompt_parts.append(
+            "\nТАК НАЧИНАЛИСЬ ТВОИ ПОСЛЕДНИЕ ОТВЕТЫ (начни по-другому):\n"
+            + "\n".join(f"- {text}" for text in recent_openings)
+        )
+    
+    if name_opening is True:
+        prompt_parts.append(
+            "\nИМЯ В НАЧАЛЕ: можно начать ответ с имени собеседника, если это к месту "
+            "(не обязательно)."
+        )
+    elif name_opening is False:
+        prompt_parts.append(
+            "\nИМЯ В НАЧАЛЕ: сейчас НЕ начинай ответ с имени или ника собеседника."
+        )
+    
     prompt_parts.append(f"ТЕКУЩИЙ ВОПРОС: {question}")
     prompt_parts.append(
-        "\nОтветь именно на текущий вопрос кратко (максимум 5 предложений). "
-        "Используй контекст чата и описание изображения (если оно есть), только если они нужны для ответа. "
-        "Не уходи в темы из контекста, о которых не спрашивали."
+        "\nОтветь именно на текущую реплику, строго соблюдая ПРАВИЛА из системного промпта "
+        "(длина ответа и его начало). Используй контекст чата и описание изображения (если оно есть), только если они нужны для ответа. "
+        "Не вспоминай темы, предметы и шутки из контекста и своих прошлых ответов, "
+        "если собеседник сам о них сейчас не говорит."
     )
     
     return "\n".join(prompt_parts)
@@ -595,3 +675,19 @@ STICKER_DESCRIPTION_SYSTEM_PROMPT = """Ты — помощник, который
 3. Картинка маленькая и может быть стилизованной. Если что-то разобрать нельзя,
    прямо напиши «не уверен» и не додумывай
 4. Отвечай на русском языке"""
+
+
+# Editable prompt texts: setting key (= OpenAIClient attribute) -> default text
+PROMPT_TEXT_DEFAULTS = {
+    "answer_rules": DEFAULT_ANSWER_RULES,
+    "simple_rules": DEFAULT_SIMPLE_RULES,
+    "thread_rules": DEFAULT_THREAD_RULES,
+    "initiative_rules": DEFAULT_INITIATIVE_RULES,
+    "analysis_format": DEFAULT_ANALYSIS_FORMAT,
+    "chat_summary_prompt": CHAT_SUMMARY_SYSTEM_PROMPT,
+}
+
+# Placeholders a prompt text must keep (they are filled in by the code)
+PROMPT_TEXT_PLACEHOLDERS = {
+    "chat_summary_prompt": ("{words}",),
+}

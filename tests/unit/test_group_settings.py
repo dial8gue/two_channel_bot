@@ -76,8 +76,9 @@ class TestRegistry:
     def test_per_group_keys_are_applied_somewhere(self):
         """Every per-group setting must be read by the client or the analysis service."""
         service_keys = {"inline_debounce_seconds", "analysis_period_hours", *CHAT_SUMMARY_KEYS,
-                        *INITIATIVE_KEYS}
-        client_keys = set(OpenAIClient.GROUP_OVERRIDE_ATTRS)
+                        *INITIATIVE_KEYS, "inline_flame_limit", "inline_flame_window_minutes"}
+        # thread_rules is read by the client for the threads profile only
+        client_keys = set(OpenAIClient.GROUP_OVERRIDE_ATTRS) - {"thread_rules"}
         # Plugins read their own settings in their handlers
         plugin_keys = {spec.key for plugin in PLUGINS for spec in plugin.settings}
         per_group = {spec.key for spec in SETTINGS if spec.per_group}
@@ -95,7 +96,8 @@ class TestRegistry:
         assert ids == ["models", "connection", "analysis", "ask", "chat_memory", "initiative",
                        "vision", "web", "persona", "wikipedia"]
         assert [spec.key for spec in group_specs("persona")] == [
-            "persona", "analysis_persona", "simple_persona"]
+            "persona", "answer_rules", "analysis_persona", "analysis_format",
+            "simple_persona", "simple_rules"]
 
 
 @pytest.mark.unit
@@ -583,6 +585,20 @@ class TestGroupPanelSettings:
         assert back.callback_data == f"gp:{GP_GROUP_ID}:ss:persona"
         _, text, _ = await self._press(deps, settings, f"gp:{GP_GROUP_ID}:sk:simple_persona")
         assert "как основная" in text and "blockquote" not in text
+
+    async def test_prompt_text_card_shows_global_text(self, deps, settings):
+        _, text, markup = await self._press(deps, settings, f"gp:{GP_GROUP_ID}:sk:answer_rules")
+        assert "📄 Глобальный текст" not in [b.text for b in _buttons(markup)]
+        await settings.set("answer_rules", "Отвечай одним словом", chat_id=GP_GROUP_ID)
+        _, text, markup = await self._press(deps, settings, f"gp:{GP_GROUP_ID}:sk:answer_rules")
+        assert "Отвечай одним словом" in text
+        show = next(b for b in _buttons(markup) if b.text == "📄 Глобальный текст")
+        assert show.callback_data == f"gp:{GP_GROUP_ID}:sd:answer_rules"
+        _, text, markup = await self._press(deps, settings, show.callback_data)
+        assert "Глобальный текст (" in text and "Отвечай одним словом" not in text
+        assert "ДЛИНА" in text
+        back = next(b for b in _buttons(markup) if b.text == "📄 Показать текущий")
+        assert back.callback_data == f"gp:{GP_GROUP_ID}:sk:answer_rules"
 
     async def test_reset_all_needs_confirmation(self, deps, settings):
         await settings.set("max_tokens", 100, chat_id=GP_GROUP_ID)

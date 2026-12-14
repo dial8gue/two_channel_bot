@@ -33,7 +33,8 @@ from bot.panel.widgets import (
 )
 from services.settings_service import (
     KIND_BOOL, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
-    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS_BY_ID, GUEST_SCOPE, THREADS_SCOPE, get_spec, main_sections,
+    KIND_URL, MAX_PERSONA_LENGTH, SECTIONS_BY_ID, GUEST_SCOPE, THREADS_SCOPE, get_spec, is_persona_key,
+    main_sections,
     plugin_sections, scope_sections, scope_specs, section_specs,
 )
 from bot.thread_users_text import access_label, default_hint
@@ -555,18 +556,33 @@ async def persona_getter(dialog_manager: DialogManager, settings_service, **_):
     spec = get_spec(key)
     persona = settings_service.get(key, chat_id)
     custom = settings_service.is_overridden(key, chat_id)
+    is_persona = is_persona_key(key)
+    # What a reset brings back: the built-in text, or the global one for a scope
+    default_text = str(settings_service.get_default(key, chat_id) or "")
+    can_show_default = custom and bool(default_text) and default_text != persona
+    show_default = can_show_default and bool(dialog_manager.dialog_data.get("show_default"))
     label = esc(tr(spec.label, lang))
+    icon = "🎭" if is_persona else "📜"
     if chat_id is None:
-        header = f"🎭 <b>{label}</b>"
-        status = tr("своя", lang) if custom else tr("стандартная", lang)
+        header = f"{icon} <b>{label}</b>"
+        if is_persona:
+            status = tr("своя", lang) if custom else tr("стандартная", lang)
+        else:
+            status = tr("свой", lang) if custom else tr("стандартный", lang)
     else:
         group_title = await _scope_title(dialog_manager, chat_id)
-        header = f"🎭 <b>{label} · {esc(group_title)}</b>"
+        header = f"{icon} <b>{label} · {esc(group_title)}</b>"
         own = (tr("своя для тредов", lang) if chat_id == THREADS_SCOPE
                else tr("своя для Guest Mode", lang) if chat_id == GUEST_SCOPE
                else tr("своя для группы", lang))
         status = own if custom else tr("как в глобальных", lang)
-    if persona:
+    if show_default:
+        title = (tr("текст по умолчанию", lang) if chat_id is None
+                 else tr("глобальный текст", lang))
+        body = (tr("({status}, {count} симв.)", lang, status=title, count=len(default_text))
+                + f"\n{esc(tr(spec.help, lang))}\n"
+                f"<blockquote expandable>{esc(default_text)}</blockquote>")
+    elif persona:
         body = (tr("({status}, {count} симв.)", lang, status=status, count=len(persona))
                 + f"\n{esc(tr(spec.help, lang))}\n"
                 f"<blockquote expandable>{esc(persona)}</blockquote>")
@@ -578,15 +594,31 @@ async def persona_getter(dialog_manager: DialogManager, settings_service, **_):
         back_text = tr("⬅️ Назад", lang)
     else:
         back_text = _scope_back_text(dialog_manager, chat_id)
+    if chat_id is not None:
+        reset_text = tr("↩️ Как в глобальных", lang)
+    else:
+        reset_text = tr("↩️ Стандартная персона", lang) if is_persona else tr("↩️ Стандартный текст", lang)
+    if show_default:
+        toggle_text = tr("📄 Показать текущий", lang)
+    else:
+        toggle_text = (tr("📄 Текст по умолчанию", lang) if chat_id is None
+                       else tr("📄 Глобальный текст", lang))
     return {
         "text": f"{header} {body}{_pop_flash(dialog_manager)}",
         "can_reset": custom,
-        "reset_text": tr("↩️ Стандартная персона", lang) if chat_id is None else tr("↩️ Как в глобальных", lang),
+        "reset_text": reset_text,
         "back_text": back_text,
+        "can_show_default": can_show_default,
+        "default_toggle_text": toggle_text,
     }
 
 
+async def on_persona_toggle_default(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data["show_default"] = not manager.dialog_data.get("show_default")
+
+
 async def on_persona_back(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data.pop("show_default", None)
     if _persona_has_list(manager):
         await manager.switch_to(Panel.section)
     elif _scope(manager) is None:
@@ -596,6 +628,7 @@ async def on_persona_back(callback: CallbackQuery, button: Button, manager: Dial
 
 
 async def on_persona_edit(callback: CallbackQuery, button: Button, manager: DialogManager):
+    manager.dialog_data.pop("show_default", None)
     manager.dialog_data["key"] = _persona_key(manager)
     manager.dialog_data.pop("error", None)
     await manager.switch_to(Panel.input)
@@ -603,9 +636,14 @@ async def on_persona_edit(callback: CallbackQuery, button: Button, manager: Dial
 
 async def on_persona_reset(callback: CallbackQuery, button: Button, manager: DialogManager):
     chat_id = _scope(manager)
+    manager.dialog_data.pop("show_default", None)
+    key = _persona_key(manager)
     try:
-        await _data(manager, "settings_service").reset(_persona_key(manager), chat_id=chat_id)
-        if chat_id is None:
+        await _data(manager, "settings_service").reset(key, chat_id=chat_id)
+        if not is_persona_key(key):
+            flash = (_t(manager, "↩️ Возвращён стандартный текст") if chat_id is None
+                     else _t(manager, "↩️ Снова используется глобальный текст"))
+        elif chat_id is None:
             flash = _t(manager, "↩️ Возвращена стандартная персона")
         elif chat_id == THREADS_SCOPE:
             flash = _t(manager, "↩️ Треды снова используют глобальную персону")
@@ -1485,6 +1523,8 @@ def create_panel_dialog() -> Dialog:
         ),
         _window(
             Button(Tr("✏️ Изменить"), id="persona_edit", on_click=on_persona_edit, style=PRIMARY),
+            Button(Format("{default_toggle_text}"), id="persona_default",
+                   on_click=on_persona_toggle_default, when=F["can_show_default"]),
             Button(Format("{reset_text}"), id="persona_reset", on_click=on_persona_reset,
                    when=F["can_reset"]),
             Button(Format("{back_text}"), id="persona_back", on_click=on_persona_back),

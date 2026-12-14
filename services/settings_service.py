@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from config.settings import KNOWN_WEB_SEARCH_ENGINES, Config, normalize_web_search_engine
+from openai_client.prompts import PROMPT_TEXT_PLACEHOLDERS
 from services import summary_defaults
 from services.settings_spec import (  # noqa: F401  (re-exported for the UI modules)
     KIND_BOOL, KIND_CHOICE, KIND_FLOAT, KIND_INT, KIND_LIST, KIND_SECRET, KIND_STR, KIND_TEXT,
@@ -71,7 +72,9 @@ SECTIONS: List[Section] = [
     Section("vision", "🖼️ Vision", "Распознавание картинок, стикеров и GIF."),
     Section("web", "🌐 Web Search", "Поиск в интернете через OpenRouter."),
     Section("guest", "👤 Guest Mode", "Ответы в чатах, где бота нет."),
-    Section("persona", "🎭 Персона", "Роль и стиль бота в системных промптах."),
+    Section("persona", "🎭 Персона и правила",
+            "Роль, стиль и правила бота в системных промптах. Технические части промптов "
+            "(формат лога, язык, упоминания) бот добавляет сам."),
     Section("new_groups", "🔐 Новые группы", "Что делать, когда бота добавляет в группу не админ."),
     Section("threads", "🧵 Треды", "Диалоги с ботом в темах личного чата: доступ, история и лимиты.",
             primary="threads_access"),
@@ -114,6 +117,35 @@ def _set_analysis_period(t: SettingsTargets, value: int) -> None:
 def _cfg(t: SettingsTargets, attr: str) -> Any:
     """Config value; test configs may lack newer fields, then the class default is used."""
     return getattr(t.config, attr, getattr(Config, attr))
+
+
+def _placeholder_validator(key: str) -> Optional[Callable[[str], str]]:
+    """Validator of a prompt text that must keep the code's placeholders."""
+    placeholders = PROMPT_TEXT_PLACEHOLDERS.get(key)
+    if not placeholders:
+        return None
+
+    def validate(text: str) -> str:
+        for placeholder in placeholders:
+            if placeholder not in text:
+                raise LocalizedError(
+                    "В тексте должен остаться {placeholder}: туда бот подставляет число.",
+                    placeholder=placeholder,
+                )
+        return text
+    return validate
+
+
+def _prompt_text_spec(key: str, label: str, help_text: str, section: str = "persona",
+                      **scopes: bool) -> SettingSpec:
+    """Editable prompt text (PROMPT_TEXT_DEFAULTS) stored on OpenAIClient."""
+    return SettingSpec(
+        key=key, label=label, section=section, kind=KIND_TEXT,
+        getter=lambda t: t.openai_client.get_prompt_text(key),
+        setter=lambda t, v: t.openai_client.set_prompt_text(key, v),
+        help=help_text, validator=_placeholder_validator(key),
+        **scopes,
+    )
 
 
 def _threads_sizes(get: Callable[[str], Any]) -> Tuple[int, int, int]:
@@ -328,6 +360,33 @@ SETTINGS: List[SettingSpec] = [
         unit="сек", presets=(30, 60, 600, 3600), min_value=1, max_value=7 * 24 * 3600,
         per_group=True,
     ),
+    SettingSpec(
+        key="inline_name_opening_every", label="Имя в начале", section="ask", kind=KIND_INT,
+        getter=lambda t: t.openai_client.get_name_opening_every(),
+        setter=lambda t, v: t.openai_client.set_name_opening_every(v),
+        help="Ответ может начаться с имени собеседника не чаще одного раза за N ответов "
+             "бота в чате. 1 — без ограничений, 0 — никогда.",
+        unit="ответов", presets=(0, 3, 5, 10), min_value=0, max_value=100,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="inline_flame_limit", label="Лимит перепалки", section="ask", kind=KIND_INT,
+        getter=lambda t: getattr(t.analysis_service, "inline_flame_limit", 0),
+        setter=_set_attr("analysis_service", "inline_flame_limit"),
+        help="Сколько раз бот отвечает одному участнику за окно перепалки. Дальше он "
+             "молчит и ставит реакцию 🥱, пока окно не пройдёт. Админа не касается. "
+             "0 — без лимита.",
+        unit="ответов", presets=(0, 3, 5, 10), min_value=0, max_value=1000,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="inline_flame_window_minutes", label="Окно перепалки", section="ask", kind=KIND_INT,
+        getter=lambda t: getattr(t.analysis_service, "inline_flame_window_minutes", 10),
+        setter=_set_attr("analysis_service", "inline_flame_window_minutes"),
+        help="За какой период считаются ответы одному участнику для лимита перепалки.",
+        unit="мин", presets=(5, 10, 15, 30, 60), min_value=1, max_value=24 * 60,
+        per_group=True,
+    ),
     # --- Chat memory ---
     SettingSpec(
         key="chat_summary_enabled", label="Резюме чата", section="chat_memory", kind=KIND_BOOL,
@@ -387,6 +446,12 @@ SETTINGS: List[SettingSpec] = [
         max_value=summary_defaults.CHAT_MAX_MESSAGES_LIMITS[1],
         per_group=True, auto=True,
         recommend=_recommend_max_messages(_chat_sizes, summary_defaults.chat_max_messages),
+    ),
+    _prompt_text_spec(
+        "chat_summary_prompt", "Промпт резюме",
+        "Что модель записывает в резюме чата и как. {words} — размер резюме в словах, "
+        "его бот подставляет сам; не удаляй его.",
+        section="chat_memory", per_group=True,
     ),
     # --- Initiative ---
     SettingSpec(
@@ -515,6 +580,12 @@ SETTINGS: List[SettingSpec] = [
         help="Характер и стиль сообщений, которые бот пишет сам. Пусто — основная персона.",
         empty_label="как основная",
         per_group=True,
+    ),
+    _prompt_text_spec(
+        "initiative_rules", "Правила",
+        "Задача и правила сообщений, которые бот пишет сам: длина, темы, повторы. "
+        "Формат ответа модели (JSON), выбор действия и молчание бот добавляет сам.",
+        section="initiative", per_group=True,
     ),
     SettingSpec(
         key="initiative_model", label="Модель", section="initiative", kind=KIND_STR,
@@ -704,14 +775,26 @@ SETTINGS: List[SettingSpec] = [
         getter=lambda t: t.openai_client.get_persona(),
         setter=lambda t, v: t.openai_client.set_persona(v),
         help="Характер и стиль бота в ответах на вопросы и в тредах. "
-             "Формат и длина ответов не меняются.",
+             "Длина и правила ответов задаются отдельно.",
         per_group=True, per_thread=True, per_guest=True,
+    ),
+    _prompt_text_spec(
+        "answer_rules", "Правила ответов в группе",
+        "Задача и правила ответов на вопросы, упоминания и реплаи в группе: длина, "
+        "поведение в перепалке, повторы, начало ответа. Идут после основной персоны.",
+        per_group=True,
     ),
     SettingSpec(
         key="analysis_persona", label="Для анализа", section="persona", kind=KIND_TEXT,
         getter=lambda t: t.openai_client.get_analysis_persona(),
         setter=lambda t, v: t.openai_client.set_analysis_persona(v),
-        help="Характер и стиль сводок /analyze. Структура сводки не меняется.",
+        help="Характер и стиль сводок /analyze. Структура сводки задаётся отдельно.",
+        per_group=True,
+    ),
+    _prompt_text_spec(
+        "analysis_format", "Формат сводки",
+        "Структура сводки /analyze: разделы, число тем, вайб-чек. Заголовки разделов "
+        "выделяй *жирным*, как в тексте по умолчанию: бот отправляет сводку с Markdown.",
         per_group=True,
     ),
     SettingSpec(
@@ -722,6 +805,16 @@ SETTINGS: List[SettingSpec] = [
              "личка и Guest Mode. Пусто — как основная персона.",
         empty_label="как основная",
         per_group=True,
+    ),
+    _prompt_text_spec(
+        "simple_rules", "Правила общих вопросов",
+        "Правила ответов без контекста чата: общие вопросы в группах, личка и Guest Mode.",
+        per_group=True, per_guest=True,
+    ),
+    _prompt_text_spec(
+        "thread_rules", "Правила тредов",
+        "Задача и правила ответов в личных темах (тредах): длина, стиль, цитаты.",
+        per_thread=True,
     ),
     # --- New groups ---
     SettingSpec(
@@ -916,6 +1009,11 @@ def plugin_sections() -> List[Section]:
 def get_spec(key: str) -> SettingSpec:
     """Return the spec for ``key`` or raise KeyError."""
     return SETTINGS_BY_KEY[key]
+
+
+def is_persona_key(key: str) -> bool:
+    """Whether a text setting is a persona (the other texts are prompt rules)."""
+    return key.endswith("persona")
 
 
 def section_specs(section_id: str) -> List[SettingSpec]:
@@ -1126,7 +1224,7 @@ def coerce(spec: SettingSpec, value: Any) -> Any:
                 "Слишком длинно: {length} символов, максимум {limit}.",
                 length=len(text), limit=MAX_PERSONA_LENGTH,
             )
-        return text
+        return spec.validator(text) if spec.validator is not None else text
     raise ValueError(f"Unknown setting kind: {kind}")
 
 
@@ -1512,6 +1610,10 @@ class SettingsService:
             "options": self.options(key, chat_id, lang),
             "text_input": spec.allows_text_input,
             "recommended": self.recommendation(key, chat_id, lang),
+            # Text settings: what a reset brings back (the built-in text globally,
+            # the global text for a group or profile), "" = nothing to show
+            "default_text": str(default or "") if spec.kind == KIND_TEXT else None,
+            "is_persona": spec.kind == KIND_TEXT and is_persona_key(spec.key),
         }
 
     def recommendation(self, key: str, chat_id: Optional[int] = None,

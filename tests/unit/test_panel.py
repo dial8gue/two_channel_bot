@@ -17,7 +17,7 @@ from bot.panel import create_panel_router
 from bot.panel import windows
 from bot.panel.storage import SharedTopicStorage
 from database.models import GroupModel
-from openai_client.prompts import DEFAULT_PERSONA
+from openai_client.prompts import DEFAULT_ANSWER_RULES, DEFAULT_PERSONA
 from tests.unit.test_people_service import FakeRepos
 from tests.unit.test_settings_service import FakeConfigRepo, _targets
 from services.settings_service import SettingsService
@@ -264,6 +264,30 @@ class TestPanelScreens:
         assert client.get_simple_persona() == "Ты - справочник"
         await click_on(env, env.mm.last_message(), "↩️ Стандартная персона")
         assert client.get_simple_persona() == ""
+
+    async def test_prompt_rules_edit_show_default_and_reset(self, env):
+        message = await open_panel(env)
+        section = await click_on(env, message, "🎭 Персона")
+        rules = await click_on(env, section, "Правила ответов в группе")
+        assert "стандартный" in rules.text and "НАЧАЛО ОТВЕТА" in rules.text
+        # Nothing to compare with while the text is the default one
+        assert "📄 Текст по умолчанию" not in [b.text for b in all_buttons(rules)]
+        await click_on(env, rules, "✏️ Изменить")
+        await env.client.send("Отвечай одним словом")
+        updated = env.mm.last_message()
+        client = env.targets.openai_client
+        assert client.get_prompt_text("answer_rules") == "Отвечай одним словом"
+        assert "свой" in updated.text and "НАЧАЛО ОТВЕТА" not in updated.text
+
+        shown = await click_on(env, updated, "📄 Текст по умолчанию")
+        assert "текст по умолчанию" in shown.text and "НАЧАЛО ОТВЕТА" in shown.text
+        back = await click_on(env, shown, "📄 Показать текущий")
+        assert "Отвечай одним словом" in back.text
+
+        reset = await click_on(env, back, "↩️ Стандартный текст")
+        assert "Возвращён стандартный текст" in reset.text
+        assert client.get_prompt_text("answer_rules") == DEFAULT_ANSWER_RULES
+        assert "answer_rules" not in env.repo.data
 
     async def test_analysis_starts_in_background(self, env, monkeypatch):
         started = MagicMock()

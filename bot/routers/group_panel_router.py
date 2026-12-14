@@ -47,7 +47,7 @@ PREFIX = "gp"
 PERIODS = (1, 3, 6, 12, 24)
 TARGET_CHAT = "c"
 TARGET_ME = "m"
-SETTINGS_ACTIONS = frozenset({"st", "ss", "sk", "so", "sb", "sr", "sa", "sy"})
+SETTINGS_ACTIONS = frozenset({"st", "ss", "sk", "sd", "so", "sb", "sr", "sa", "sy"})
 # Persona preview in the panel (the message limit is 4096 characters)
 TEXT_PREVIEW_LIMIT = 1500
 # Edit error when the panel already shows the same content
@@ -275,8 +275,12 @@ async def build_setting_card(
     settings_service: SettingsService,
     note: str = "",
     lang: str = LANG_RU,
+    show_default: bool = False,
 ) -> Tuple[str, InlineKeyboardMarkup]:
-    """One setting: quick options, link to type a value in the private chat, reset."""
+    """
+    One setting: quick options, link to type a value in the private chat, reset.
+    ``show_default``: a text setting shows the global text instead of the group's.
+    """
     spec = get_spec(key)
     info = settings_service.describe(key, chat_id, lang=lang)
     section = SECTIONS_BY_ID[spec.section]
@@ -284,12 +288,19 @@ async def build_setting_card(
         f"<b>{_esc(tr(section.title, lang))} · {_esc(info['label'])}</b>\n"
         f"{_esc(info['help'])}\n\n"
     )
+    default_text = info.get("default_text") or ""
+    can_show_default = (spec.kind == KIND_TEXT and info["overridden"] and bool(default_text)
+                        and default_text != (info["value"] or ""))
     if spec.kind == KIND_TEXT:
-        value = str(info["value"] or "")
+        shown = default_text if show_default and can_show_default else str(info["value"] or "")
+        value = shown
         if len(value) > TEXT_PREVIEW_LIMIT:
             value = value[:TEXT_PREVIEW_LIMIT] + "…"
-        status = tr("своя для группы", lang) if info["overridden"] else tr("как в глобальных", lang)
-        text += tr("Сейчас ({status}, {size}):", lang, status=status, size=_esc(info["display"]))
+        if show_default and can_show_default:
+            text += tr("Глобальный текст ({count} симв.):", lang, count=len(shown))
+        else:
+            status = tr("своя для группы", lang) if info["overridden"] else tr("как в глобальных", lang)
+            text += tr("Сейчас ({status}, {size}):", lang, status=status, size=_esc(info["display"]))
         if value:
             text += f"\n<blockquote expandable>{_esc(value)}</blockquote>"
     else:
@@ -311,6 +322,11 @@ async def build_setting_card(
         link = await _bot_link(bot, group_setting_payload(chat_id, key))
         if link:
             rows.append([InlineKeyboardButton(text=tr("✏️ Ввести значение в личке", lang), url=link)])
+    if can_show_default:
+        if show_default:
+            rows.append([_button(tr("📄 Показать текущий", lang), _cb(chat_id, "sk", key))])
+        else:
+            rows.append([_button(tr("📄 Глобальный текст", lang), _cb(chat_id, "sd", key))])
     if info["overridden"]:
         rows.append([_button(tr("↩️ Как в глобальных", lang), _cb(chat_id, "sr", key))])
     rows.append([_button(tr("⬅️ Назад", lang), _section_back(chat_id, spec.section))])
@@ -343,16 +359,16 @@ async def _settings_action(
     args: List[str],
     lang: str = LANG_RU,
 ) -> None:
-    """Buttons of the group settings screens (actions st, ss, sk, so, sb, sr, sa, sy)."""
+    """Buttons of the group settings screens (actions st, ss, sk, sd, so, sb, sr, sa, sy)."""
     async def home(note: str = "") -> None:
         title = await _group_title(bot, admin_service, chat_id)
         await _edit(callback, *await build_settings_home(
             bot, chat_id, title, settings_service, note, lang=lang,
         ))
 
-    async def card(key: str, note: str = "") -> None:
+    async def card(key: str, note: str = "", show_default: bool = False) -> None:
         await _edit(callback, *await build_setting_card(
-            bot, chat_id, key, settings_service, note, lang=lang,
+            bot, chat_id, key, settings_service, note, lang=lang, show_default=show_default,
         ))
 
     if action == "st":
@@ -390,6 +406,9 @@ async def _settings_action(
         if action == "sk":
             await callback.answer()
             await card(key)
+        elif action == "sd":
+            await callback.answer()
+            await card(key, show_default=True)
         elif action == "so":
             await settings_service.set_option(key, int(args[1]), chat_id=chat_id)
             await callback.answer(tr("Сохранено", lang))

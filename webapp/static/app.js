@@ -649,7 +649,33 @@ function personaStatus(info) {
   if (info.scope === "threads") return info.overridden ? t("своя для тредов") : t("как в глобальных");
   if (info.scope === "guest") return info.overridden ? t("своя для Guest Mode") : t("как в глобальных");
   if (!info.value) return info.display;
+  if (!info.is_persona) return info.overridden ? t("свой") : t("стандартный");
   return info.overridden ? t("своя") : t("стандартная");
+}
+
+/**
+ * Text a reset brings back (built-in globally, the global one for a group or
+ * profile): a collapsible block with a button that puts it into the editor.
+ */
+function defaultTextSection(info, textarea, onChange) {
+  const isScope = info.scope !== "global";
+  const text = h("div", { class: "default-text" }, info.default_text);
+  const block = section({}, text, cell({
+    title: t("Подставить в редактор"),
+    tone: "accent",
+    onClick: () => {
+      textarea.value = info.default_text;
+      onChange();
+      textarea.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+  }));
+  block.style.display = "none";
+  const toggle = section({}, cell({
+    ...iconTitle(isScope ? t("📄 Глобальный текст") : t("📄 Текст по умолчанию")),
+    tone: "accent",
+    onClick: () => { block.style.display = block.style.display === "none" ? "" : "none"; },
+  }));
+  return [toggle, block];
 }
 
 /** Persona text editor, saved with the Telegram MainButton. */
@@ -672,12 +698,18 @@ function personaScreen(info, chatId) {
     head(info.key === PERSONA_KEY ? plain(t("🎭 Персона")) : info.label, personaStatus(info)),
     section({ footer: h("div", { class: "footer-row" }, h("span", {}, info.help), counter) }, textarea),
   ];
+  if (info.default_text && info.default_text !== initial) {
+    nodes.push(...defaultTextSection(info, textarea, update));
+  }
   if (info.overridden) {
     nodes.push(section({}, cell({
-      ...iconTitle(isGroup ? t("↩️ Как в глобальных") : t("↩️ Стандартная персона")),
+      ...iconTitle(isGroup ? t("↩️ Как в глобальных")
+        : info.is_persona ? t("↩️ Стандартная персона") : t("↩️ Стандартный текст")),
       tone: "accent",
       onClick: async (button) => {
-        const question = isThreads ? t("Вернуть тредам глобальную персону?")
+        const question = !info.is_persona
+          ? (isGroup ? t("Вернуть глобальный текст?") : t("Вернуть стандартный текст?"))
+          : isThreads ? t("Вернуть тредам глобальную персону?")
           : isGuest ? t("Вернуть Guest Mode глобальную персону?")
           : isGroup ? t("Вернуть группе глобальную персону?") : t("Вернуть стандартную персону?");
         if (!(await confirmAction(question, t("Вернуть")))) return;
@@ -688,10 +720,14 @@ function personaScreen(info, chatId) {
   return {
     nodes,
     onShow: () => {
-      mainButton.set(isThreads ? t("Сохранить персону тредов")
+      const label = !info.is_persona
+        ? (isThreads ? t("Сохранить для тредов")
+          : isGuest ? t("Сохранить для Guest Mode")
+          : isGroup ? t("Сохранить для группы") : t("Сохранить"))
+        : isThreads ? t("Сохранить персону тредов")
         : isGuest ? t("Сохранить персону Guest Mode")
-        : isGroup ? t("Сохранить персону группы") : t("Сохранить персону"),
-        () => saveSetting(info.key, textarea.value, chatId).then(refresh), false);
+        : isGroup ? t("Сохранить персону группы") : t("Сохранить персону");
+      mainButton.set(label, () => saveSetting(info.key, textarea.value, chatId).then(refresh), false);
       update();
     },
   };
