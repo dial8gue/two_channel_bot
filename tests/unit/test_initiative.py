@@ -186,7 +186,16 @@ class TestWriteInitiative:
         assert system.startswith("Ты зануда.")
         assert '"skip"' not in system and '"score"' not in system
         user = request["messages"][1]["content"]
-        assert "промолчать" not in user and user.endswith('(action "post").')
+        assert "промолчать" not in user and 'понятную без реплая' in user
+        assert "понятно само по себе" in system
+        assert 'выбери "reply"' in user and 'выбирай "reply"' in system
+
+    async def test_posts_only_prompt(self):
+        client = _client('{"action": "post", "text": "ок"}')
+        await client.write_initiative([_message(1)], action="post", allow_reply=False)
+        system, user = (m["content"] for m in _request(client)["messages"])
+        assert '- "reply"' not in system and "понятно само по себе" in system
+        assert "Ответ на одну фразу не подходит" in user
 
     async def test_persona_falls_back_to_the_main_one(self):
         client = _client('{"action": "post", "text": "ок"}', persona="Ты пират.")
@@ -367,15 +376,30 @@ class TestAttempt:
         assert env.client.write_initiative.await_args.kwargs["action"] == "post"
         env.sender.assert_awaited_once_with(GROUP, "реплика", None)
 
-    async def test_mix_post_turns_a_reply_into_a_plain_message(self):
+    async def test_mix_keeps_the_reply_the_model_chose(self):
         env = _service(initiative_mode="mix", initiative_reply_share=0)
         await env.service.run(GROUP, now=NOON)
-        assert env.client.write_initiative.await_args.kwargs["action"] == "post"
-        # The model answered with a reply to #2 anyway
-        env.sender.assert_awaited_once_with(GROUP, "реплика", None)
-        env = _service(initiative_mode="mix", initiative_reply_share=100)
-        await env.service.run(GROUP, now=NOON)
+        kwargs = env.client.write_initiative.await_args.kwargs
+        assert kwargs["action"] == "post" and kwargs["allow_reply"] is True
+        # A post was asked for, but the text answers #2: it stays a reply
         env.sender.assert_awaited_once_with(GROUP, "реплика", 2)
+
+    async def test_posts_only_keeps_a_reply_to_a_stale_phrase(self):
+        env = _service(initiative_mode="post", decision={
+            "action": "reply", "reply_to": 1, "text": "т"})
+        env.messages.get_context_messages.return_value = [
+            _message(i, user_id=10 + i % 2, minutes=i) for i in range(1, 7)]
+        await env.service.run(GROUP, now=NOON)
+        assert env.client.write_initiative.await_args.kwargs["allow_reply"] is False
+        # 5 messages came after #1: without the reply nobody would understand it
+        env.sender.assert_awaited_once_with(GROUP, "т", 1)
+        env = _service(initiative_mode="post", decision={
+            "action": "reply", "reply_to": 3, "text": "т"})
+        env.messages.get_context_messages.return_value = [
+            _message(i, user_id=10 + i % 2, minutes=i) for i in range(1, 7)]
+        await env.service.run(GROUP, now=NOON)
+        # 3 messages after #3 is still fresh: a separate message
+        env.sender.assert_awaited_once_with(GROUP, "т", None)
 
     async def test_mix_uses_the_reply_share(self):
         env = _service(initiative_mode="mix", initiative_reply_share=0)

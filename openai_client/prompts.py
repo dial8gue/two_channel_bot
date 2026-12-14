@@ -351,12 +351,33 @@ INITIATIVE_POST = "post"
 INITIATIVE_SKIP = "skip"
 
 
-def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool = True) -> str:
-    """System prompt for a message the bot writes into a group chat on its own."""
-    actions = (
-        '- "reply" — ответ на одно конкретное сообщение; в "reply_to" укажи его номер из лога (число после #).\n'
-        '- "post" — отдельная реплика в чат по теме разговора; "reply_to" не нужен.'
-    )
+# A separate message must make sense without a reply (it is not attached to anything)
+INITIATIVE_POST_RULE = (
+    "Отдельное сообщение не привязано ни к чему, его читают без контекста: оно должно быть "
+    "понятно само по себе. Явно назови тему или участника (по имени), о котором речь — "
+    "«Таня, твой бармен…», а не «Как он узнал?»."
+)
+
+
+def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool = True,
+                                   allow_reply: bool = True) -> str:
+    """
+    System prompt for a message the bot writes into a group chat on its own.
+
+    ``allow_reply`` = False: only separate messages ("Только сообщения" mode).
+    """
+    if allow_reply:
+        actions = (
+            '- "reply" — ответ на одно конкретное сообщение; в "reply_to" укажи его номер из лога (число после #).\n'
+            '- "post" — отдельная реплика в чат по теме разговора; "reply_to" не нужен. '
+            + INITIATIVE_POST_RULE + "\n"
+            'Если реплика имеет смысл только как ответ на одну конкретную фразу, выбирай "reply".'
+        )
+    else:
+        actions = (
+            '- "post" — отдельная реплика в чат по теме разговора; "reply_to" не нужен. '
+            + INITIATIVE_POST_RULE
+        )
     if allow_skip:
         actions += '\n- "skip" — промолчать; "text" пустой.'
         answer_format = (
@@ -407,6 +428,7 @@ def build_initiative_user_prompt(
     chat_summary: str | None = None,
     genders_block: str = "",
     aliases_block: str = "",
+    allow_reply: bool = True,
 ) -> str:
     """User prompt: the chat log and which kind of message is wanted now."""
     parts = []
@@ -423,11 +445,15 @@ def build_initiative_user_prompt(
     if action == INITIATIVE_REPLY:
         write = "ответить на одно сообщение из лога (action \"reply\"), лучше на одно из последних"
     else:
-        write = "написать отдельную реплику в чат по теме разговора (action \"post\")"
+        write = ("написать отдельную реплику в чат по теме разговора (action \"post\"), "
+                 "понятную без реплая")
     if allow_skip:
         task = f"Реши: {write} или промолчать (action \"skip\"). Оба варианта равноправны."
     else:
         task = write[0].upper() + write[1:] + "."
+    if action == INITIATIVE_POST:
+        task += (" Если реплика отвечает на одну конкретную фразу, выбери \"reply\"."
+                 if allow_reply else " Ответ на одну фразу не подходит: назови тему или участника.")
     parts.append(task)
     return "\n".join(parts)
 

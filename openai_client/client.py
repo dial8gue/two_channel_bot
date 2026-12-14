@@ -1697,9 +1697,11 @@ class OpenAIClient:
         aliases: Optional[Dict[str, List[str]]] = None,
         reply_authors: Optional[Dict[int, tuple]] = None,
         overrides: Optional[Mapping[str, Any]] = None,
+        allow_reply: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """
         Ask the model for a message the bot writes into the chat on its own.
+        ``allow_reply`` = False: the prompt offers only separate messages.
 
         Args:
             messages: Last messages of the chat (the log the model sees)
@@ -1727,12 +1729,14 @@ class OpenAIClient:
                 action, now, allow_skip=allow_skip, chat_summary=chat_summary,
                 genders_block=build_genders_block(genders),
                 aliases_block=build_aliases_block(aliases),
+                allow_reply=allow_reply,
             )
             request_kwargs = {
                 "model": model or s.model,
                 "messages": [
                     {"role": "system",
-                     "content": build_initiative_system_prompt(s.initiative_persona, allow_skip)},
+                     "content": build_initiative_system_prompt(
+                         s.initiative_persona, allow_skip, allow_reply)},
                     {"role": "user", "content": prompt},
                 ],
                 "max_tokens": int(max_tokens or s.inline_max_tokens),

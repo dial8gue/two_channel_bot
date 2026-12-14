@@ -1037,7 +1037,7 @@ EN = {
     'Инициатива': 'Initiative',
     'Писать в группу без вызова, в случайное время. Включается глобально или в настройках отдельной группы. Бот видит чат через базу, поэтому нужен сбор сообщений.': 'Write to the group unprompted, at random times. Turn it on globally or in the settings of a single group. The bot sees the chat through the database, so message collection must be on.',
     'Режим': 'Mode',
-    'Реплай — ответ на конкретное сообщение, сообщение — отдельная реплика по теме. Смешанный выбирает случайно по «Доле реплаев».': 'Reply — an answer to a specific message, message — a separate remark on the topic. Mixed picks at random by the “Reply share”.',
+    'Реплай — ответ на конкретное сообщение, сообщение — отдельная реплика по теме. Смешанный просит то одно, то другое по «Доле реплаев», но реплика, которая отвечает на одну фразу, всё равно уйдёт реплаем.': 'Reply — an answer to a specific message, message — a separate remark on the topic. Mixed asks for one or the other by the “Reply share”, but a remark that answers one phrase is still sent as a reply.',
     'Смешанный': 'Mixed',
     'Только реплаи': 'Replies only',
     'Только сообщения': 'Messages only',

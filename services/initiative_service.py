@@ -78,6 +78,10 @@ FAILED_ERROR = "error"
 SKIP_DISABLED = "disabled"
 BUSY = "busy"
 
+# In the "posts only" mode a reply is kept when more messages than this came
+# after the phrase it answers: without the reply nobody would know what it is about
+STALE_REPLY_AFTER = 3
+
 # How often the scheduler looks for due groups
 TICK_SECONDS = 30
 
@@ -438,6 +442,27 @@ class InitiativeService:
                 return SKIP_QUIET
         return None
 
+    @staticmethod
+    def _reply_target(decision: Dict[str, Any], s: SimpleNamespace, messages, people) -> Optional[int]:
+        """
+        Message the bot replies to, None = a separate message.
+
+        The model knows best whether its text answers one phrase, so its
+        reply is kept even when a separate message was asked for. In the
+        "posts only" mode the reply is dropped, unless more than
+        STALE_REPLY_AFTER messages came after the phrase: then the text would
+        make no sense without the reply.
+        """
+        reply_to = decision.get("reply_to")
+        # Reply only to a message of a person that the model has seen
+        if decision["action"] != INITIATIVE_REPLY or reply_to not in {m.message_id for m in people}:
+            return None
+        if s.mode != INITIATIVE_POST:
+            return reply_to
+        ids = [m.message_id for m in messages]
+        after = len(ids) - 1 - ids.index(reply_to)
+        return reply_to if after > STALE_REPLY_AFTER else None
+
     def _action(self, s: SimpleNamespace) -> str:
         if s.mode == INITIATIVE_REPLY:
             return INITIATIVE_REPLY
@@ -485,6 +510,7 @@ class InitiativeService:
             timezone=self._tz(s).zone,
             chat_summary=summary,
             overrides=overrides or None,
+            allow_reply=s.mode != INITIATIVE_POST,
             **extra,
         )
         if decision is None:
@@ -503,14 +529,7 @@ class InitiativeService:
         if allow_skip and threshold > 0 and score is not None and score < threshold:
             return InitiativeResult(SKIP_LOW_SCORE)
 
-        # Reply only to a message of a person that the model has seen
-        allowed = {m.message_id for m in people}
-        reply_to = decision.get("reply_to")
-        # A separate message was asked for (post mode, or the mix picked a post):
-        # models tend to answer with a reply anyway, so it is sent as a plain message
-        if action == INITIATIVE_POST or decision["action"] != INITIATIVE_REPLY \
-                or reply_to not in allowed:
-            reply_to = None
+        reply_to = self._reply_target(decision, s, messages, people)
         text = decision["text"]
         trace["reply_to"] = reply_to
         if self.sender is None:
