@@ -15,9 +15,17 @@ scheduler (``run_forever``) wakes up every few seconds, and for a due group:
    bot's answers;
 4. picks the next attempt time.
 
+With the activity trigger the interval is only a pause: after it the
+scheduler waits until the chat livens up (burst of messages from people).
+Instead of a message an attempt may set an emoji reaction (``reaction_share``).
+The bot never answers the same person twice in a row nor touches people from
+``initiative_excluded``; the model also sees its last own messages against
+repeats. Changing a schedule setting plans the next attempt anew
+(``on_setting_changed``, a SettingsService scope listener).
+
 The schedule (``initiative_state`` table) survives restarts. The admin can
 also start an attempt by hand ("write now"), which skips the checks and does
-not let the model stay silent.
+not let the model stay silent, or ask for a preview that sends nothing.
 
 Settings are global (Config fields) with per-group overrides; the persona is
 read by OpenAIClient (``initiative_persona``).
@@ -34,7 +42,9 @@ import pytz
 
 from config.settings import Config
 from database.models import InitiativeLogModel, InitiativeStateModel
-from openai_client.prompts import INITIATIVE_POST, INITIATIVE_REPLY, INITIATIVE_SKIP
+from openai_client.prompts import (
+    INITIATIVE_POST, INITIATIVE_REACT, INITIATIVE_REPLY, INITIATIVE_SKIP,
+)
 from utils.active_hours import in_active_hours, parse_active_hours, window_minutes
 
 
@@ -61,10 +71,33 @@ INITIATIVE_KEYS = (
     "initiative_temperature",
     "initiative_allow_skip",
     "initiative_min_score",
+    "initiative_trigger",
+    "initiative_burst_messages",
+    "initiative_burst_minutes",
+    "initiative_reaction_share",
+    "initiative_excluded",
 )
+
+# Settings of the schedule: changing one plans the next attempt anew
+SCHEDULE_KEYS = frozenset((
+    "initiative_enabled",
+    "initiative_interval_min",
+    "initiative_interval_max",
+    "initiative_active_hours",
+    "initiative_timezone",
+    "initiative_trigger",
+))
+
+TRIGGER_ACTIVITY = "activity"
+
+# The bot's last own messages given to the model against repeats
+RECENT_OWN = 5
 
 # Result codes of an attempt (shown in the panel, see bot/initiative_text.py)
 SENT = "sent"
+REACTED = "reacted"
+SKIP_SAME_PERSON = "same_person"
+SKIP_EXCLUDED = "excluded"
 SKIP_HOURS = "hours"
 SKIP_LIMIT = "limit"
 SKIP_COOLDOWN = "cooldown"
@@ -89,18 +122,30 @@ TICK_SECONDS = 30
 # {"message_id", "timestamp" (naive local), "reply_to_message_id", "bot_username"},
 # or None when the text did not go to the group (debug mode).
 Sender = Callable[[int, str, Optional[int]], Awaitable[Optional[Dict[str, Any]]]]
+# Reactor: (chat_id, message_id, emoji) -> True when set in the group, False in debug mode
+Reactor = Callable[[int, int, str], Awaitable[bool]]
 
 
 @dataclass
 class InitiativeResult:
-    """Outcome of one attempt."""
+    """Outcome of one attempt (or of a preview: what would have happened)."""
     code: str
     text: str = ""
     reply_to: Optional[int] = None
+    emoji: str = ""
+    score: Optional[float] = None
+    reason: str = ""
+    # "author: text" of the message the bot answers or reacts to
+    target: str = ""
+    preview: bool = False
 
     @property
     def sent(self) -> bool:
         return self.code == SENT
+
+
+def _norm_person(value: str) -> str:
+    return str(value or "").strip().lstrip("@").lower()
 
 
 def _utcnow() -> datetime:
@@ -121,6 +166,7 @@ class InitiativeService:
         active_chats: Callable[[], Awaitable[Iterable[int]]],
         sender: Optional[Sender] = None,
         rng: Optional[random.Random] = None,
+        reactor: Optional[Reactor] = None,
     ):
         """
         Args:
@@ -142,6 +188,7 @@ class InitiativeService:
         self.overrides_provider = overrides_provider
         self.active_chats = active_chats
         self.sender = sender
+        self.reactor = reactor
         self.rng = rng or random.Random()
         self._states: Dict[int, InitiativeStateModel] = {}
         self._loaded = False
@@ -166,8 +213,10 @@ class InitiativeService:
             overrides = self.overrides(chat_id)
         values = {}
         for key in INITIATIVE_KEYS:
-            default = getattr(self.config, key, getattr(Config, key))
+            # List fields have no class attribute (default_factory)
+            default = getattr(self.config, key, getattr(Config, key, None))
             values[key[len("initiative_"):]] = overrides.get(key, default)
+        values["excluded"] = list(values.get("excluded") or [])
         return SimpleNamespace(**values)
 
     def _tz(self, s: SimpleNamespace):
@@ -270,6 +319,7 @@ class InitiativeService:
         s = self.settings(chat_id)
         state = await self.state(chat_id)
         today = state.day_count if state.day == self._today(now, s) else 0
+        activity = s.trigger == TRIGGER_ACTIVITY
         return {
             "enabled": bool(s.enabled),
             "next_at": state.next_at if s.enabled else None,
@@ -280,7 +330,43 @@ class InitiativeService:
             "daily_limit": int(s.daily_limit),
             "timezone": self._tz(s).zone,
             "running": chat_id in self._tasks or self._lock(chat_id).locked(),
+            "trigger": s.trigger,
+            # Activity trigger after the pause: waiting for the chat to liven up
+            "waiting": bool(activity and s.enabled and state.next_at is not None
+                            and state.next_at <= now),
+            "burst_messages": int(s.burst_messages),
+            "burst_minutes": int(s.burst_minutes),
         }
+
+    async def on_setting_changed(self, key: Optional[str], chat_id: Optional[int]) -> None:
+        """
+        SettingsService listener: a new schedule setting (interval, hours, time
+        zone, trigger, on/off) plans the next attempt anew, globally (all groups)
+        or for one group. Other settings are read at the attempt itself.
+        """
+        if key is not None and key not in SCHEDULE_KEYS:
+            return
+        await self._load()
+        targets = list(self._states) if chat_id is None else [chat_id]
+        now = _utcnow()
+        for target in targets:
+            state = self._states.get(target)
+            if state is None or state.next_at is None:
+                continue  # Not scheduled yet: the next tick plans it with the new values
+            s = self.settings(target)
+            state.next_at = self.next_time(now, s) if s.enabled else None
+            await self._save(state)
+            logger.info(
+                "Initiative rescheduled after a settings change",
+                extra={"chat_id": target, "key": key,
+                       "next_at": state.next_at.isoformat() if state.next_at else None},
+            )
+
+    async def _livened_up(self, chat_id: int, s: SimpleNamespace, now: datetime) -> bool:
+        """Activity trigger: enough messages from people in the last minutes."""
+        since = now - timedelta(minutes=int(s.burst_minutes))
+        count = await self.repository.count_others_after(chat_id, self._bot_id(), since)
+        return count >= int(s.burst_messages)
 
     # ------------------------------------------------------------------ #
     # Scheduler                                                          #
@@ -324,6 +410,9 @@ class InitiativeService:
                 continue
             if state.next_at > now or chat_id in self._tasks:
                 continue
+            # Activity trigger: the interval was the pause, now wait for a lively chat
+            if s.trigger == TRIGGER_ACTIVITY and not await self._livened_up(chat_id, s, now):
+                continue
             task = asyncio.create_task(self._scheduled_run(chat_id, now))
             self._tasks[chat_id] = task
             task.add_done_callback(lambda _, cid=chat_id: self._tasks.pop(cid, None))
@@ -344,14 +433,18 @@ class InitiativeService:
     # ------------------------------------------------------------------ #
 
     async def run(self, chat_id: int, force: bool = False,
-                  now: Optional[datetime] = None) -> InitiativeResult:
+                  now: Optional[datetime] = None, preview: bool = False) -> InitiativeResult:
         """
         One attempt in a group. ``force`` = started by the admin: the checks
         are skipped, the model may not stay silent and the schedule stays.
+
+        ``preview``: the model is asked like a forced attempt, but with the
+        usual silence and score rules, and nothing goes to the group: the
+        result tells what would have happened. Not saved anywhere.
         """
         lock = self._lock(chat_id)
-        if force and lock.locked():
-            return InitiativeResult(BUSY)
+        if (force or preview) and lock.locked():
+            return InitiativeResult(BUSY, preview=preview)
         async with lock:
             now = now or _utcnow()
             overrides = self.overrides(chat_id)
@@ -360,16 +453,20 @@ class InitiativeService:
             # Filled by _attempt once the model is asked: kept in the history
             trace: Dict[str, Any] = {}
             try:
-                result = await self._attempt(chat_id, s, overrides, state, now, force, trace)
+                result = await self._attempt(chat_id, s, overrides, state, now,
+                                             force or preview, trace, preview=preview)
             except Exception as e:
                 logger.error(f"Initiative attempt failed in {chat_id}: {e}", exc_info=True)
-                result = InitiativeResult(FAILED_ERROR)
+                result = InitiativeResult(FAILED_ERROR, preview=preview)
+            if preview:
+                return result
             if trace:
                 await self._log(chat_id, now, result, trace, force)
             today = self._today(now, s)
             if state.day != today:
                 state.day, state.day_count = today, 0
             if result.sent:
+                # Reactions are light: they count neither to the limit nor to the pause
                 state.day_count += 1
                 state.last_post_at = now
             state.last_result = result.code
@@ -398,6 +495,14 @@ class InitiativeService:
             await self.repository.add_log(entry)
         except Exception as e:
             logger.error(f"Failed to save the initiative history of {chat_id}: {e}")
+
+    async def messages_info(self, chat_id: int, message_ids) -> Dict[int, Dict[str, Any]]:
+        """Saved messages by id (author, text, reactions, replies); {} on errors."""
+        try:
+            return await self.repository.messages_info(chat_id, message_ids)
+        except Exception as e:
+            logger.warning(f"Failed to read messages of {chat_id} for the history: {e}")
+            return {}
 
     async def history(self, chat_id: Optional[int] = None,
                       limit: int = 10) -> List[InitiativeLogModel]:
@@ -463,7 +568,10 @@ class InitiativeService:
         after = len(ids) - 1 - ids.index(reply_to)
         return reply_to if after > STALE_REPLY_AFTER else None
 
-    def _action(self, s: SimpleNamespace) -> str:
+    def _action(self, s: SimpleNamespace, can_react: bool = True) -> str:
+        share = max(0, min(100, int(s.reaction_share or 0)))
+        if can_react and share and self.rng.uniform(0, 100) < share:
+            return INITIATIVE_REACT
         if s.mode == INITIATIVE_REPLY:
             return INITIATIVE_REPLY
         if s.mode == INITIATIVE_POST:
@@ -471,9 +579,35 @@ class InitiativeService:
         share = max(0, min(100, int(s.reply_share)))
         return INITIATIVE_REPLY if self.rng.uniform(0, 100) < share else INITIATIVE_POST
 
+    @staticmethod
+    def _is_excluded(msg, excluded: set) -> bool:
+        return str(msg.user_id) in excluded or _norm_person(msg.username) in excluded
+
+    async def _recent_own(self, chat_id: int) -> List[InitiativeLogModel]:
+        """The bot's last messages and reactions written on its own, newest first."""
+        try:
+            entries = await self.repository.recent_log(chat_id, RECENT_OWN * 4)
+        except Exception as e:
+            logger.warning(f"Failed to read the initiative history of {chat_id}: {e}")
+            return []
+        return [e for e in entries if e.result in (SENT, REACTED)]
+
+    async def _last_target(self, chat_id: int, own: List[InitiativeLogModel]) -> Optional[int]:
+        """User the bot answered or reacted to in its last own message (None for a post)."""
+        if not own or own[0].reply_to is None:
+            return None
+        try:
+            info = await self.repository.messages_info(chat_id, [own[0].reply_to])
+        except Exception as e:
+            logger.warning(f"Failed to read the last initiative target in {chat_id}: {e}")
+            return None
+        found = info.get(own[0].reply_to)
+        return found["user_id"] if found else None
+
     async def _attempt(self, chat_id: int, s: SimpleNamespace, overrides: Dict[str, Any],
                        state: InitiativeStateModel, now: datetime,
-                       force: bool, trace: Optional[Dict[str, Any]] = None) -> InitiativeResult:
+                       force: bool, trace: Optional[Dict[str, Any]] = None,
+                       preview: bool = False) -> InitiativeResult:
         trace = {} if trace is None else trace
         if not force:
             if not s.enabled:
@@ -487,10 +621,26 @@ class InitiativeService:
         bot_id = self._bot_id()
         people = [m for m in messages if bot_id is None or m.user_id != bot_id]
         if not people:
-            return InitiativeResult(SKIP_NO_MESSAGES)
+            return InitiativeResult(SKIP_NO_MESSAGES, preview=preview)
 
-        action = self._action(s)
-        allow_skip = bool(s.allow_skip) and not force
+        # People the bot must leave alone: "Не трогать" and the one it answered last time
+        excluded = {_norm_person(v) for v in s.excluded if _norm_person(v)}
+        own = await self._recent_own(chat_id)
+        last_target = await self._last_target(chat_id, own)
+        blocked_lines = []
+        names = {}
+        for m in people:
+            if self._is_excluded(m, excluded) or (last_target and m.user_id == last_target):
+                names.setdefault(m.user_id, m.username)
+        for user_id, name in names.items():
+            note = "" if user_id != last_target or str(user_id) in excluded else \
+                " (ты отвечал ему в прошлый раз)"
+            blocked_lines.append(f"{name}{note}")
+        targets = [m for m in people if m.user_id not in names]
+
+        action = self._action(s, can_react=bool(targets))
+        allow_skip = bool(s.allow_skip) and (not force or preview)
+        recent_own = [e.text for e in own if e.result == SENT and e.text][:RECENT_OWN]
         extra = await self.analysis_service.prompt_people(messages, chat_id)
         summary = None
         summaries = getattr(self.analysis_service, "chat_summary_service", None)
@@ -511,30 +661,73 @@ class InitiativeService:
             chat_summary=summary,
             overrides=overrides or None,
             allow_reply=s.mode != INITIATIVE_POST,
+            recent_own=recent_own or None,
+            blocked=blocked_lines or None,
             **extra,
         )
         if decision is None:
-            return InitiativeResult(FAILED_EMPTY)
+            return InitiativeResult(FAILED_EMPTY, preview=preview)
         score = decision.get("score")
-        trace.update(score=score, reason=decision.get("reason", ""), text=decision["text"])
+        emoji = decision.get("emoji") or ""
+        text = emoji if decision["action"] == INITIATIVE_REACT else decision["text"]
+        trace.update(score=score, reason=decision.get("reason", ""), text=text)
         logger.info(
             "Initiative decision",
             extra={"chat_id": chat_id, "action": decision["action"], "score": score,
                    "reason": decision.get("reason", "")},
         )
+        by_id = {m.message_id: m for m in people}
+
+        def result(code: str, reply_to: Optional[int] = None) -> InitiativeResult:
+            target = by_id.get(reply_to)
+            return InitiativeResult(
+                code, text=decision["text"], reply_to=reply_to, emoji=emoji, score=score,
+                reason=decision.get("reason", ""), preview=preview,
+                target=f"{target.username}: {target.text}" if target else "",
+            )
+
+        def blocked_code(user_id: int) -> str:
+            return SKIP_SAME_PERSON if user_id == last_target and str(user_id) not in excluded \
+                else SKIP_EXCLUDED
+
         if decision["action"] == INITIATIVE_SKIP:
-            return InitiativeResult(SKIP_MODEL)
+            return result(SKIP_MODEL)
         threshold = int(s.min_score or 0)
-        # A missing score (the model ignored the field) does not block the message
-        if allow_skip and threshold > 0 and score is not None and score < threshold:
-            return InitiativeResult(SKIP_LOW_SCORE)
+        # A missing score (the model ignored the field) does not block the message.
+        # Reactions are light and get lower scores: the threshold is for messages only
+        if allow_skip and threshold > 0 and score is not None and score < threshold \
+                and decision["action"] != INITIATIVE_REACT:
+            return result(SKIP_LOW_SCORE, decision.get("reply_to") if decision.get("reply_to") in by_id else None)
+
+        if decision["action"] == INITIATIVE_REACT:
+            target = by_id.get(decision.get("reply_to"))
+            if target is None:
+                return result(FAILED_EMPTY)
+            trace["reply_to"] = target.message_id
+            if target.user_id in names:
+                return result(blocked_code(target.user_id), target.message_id)
+            if preview:
+                return result(REACTED, target.message_id)
+            if self.reactor is None:
+                logger.warning("Initiative has no reactor", extra={"chat_id": chat_id})
+                return result(FAILED_ERROR, target.message_id)
+            await self.reactor(chat_id, target.message_id, emoji)
+            return result(REACTED, target.message_id)
 
         reply_to = self._reply_target(decision, s, messages, people)
-        text = decision["text"]
         trace["reply_to"] = reply_to
+        if reply_to is not None and by_id[reply_to].user_id in names:
+            return result(blocked_code(by_id[reply_to].user_id), reply_to)
+        lowered = text.lower().replace("\\_", "_")
+        for user_id, name in names.items():
+            handle = _norm_person(name)
+            if handle and not handle.isdigit() and f"@{handle}" in lowered:
+                return result(blocked_code(user_id), reply_to)
+        if preview:
+            return result(SENT, reply_to)
         if self.sender is None:
             logger.warning("Initiative has no sender", extra={"chat_id": chat_id})
-            return InitiativeResult(FAILED_ERROR)
+            return result(FAILED_ERROR, reply_to)
         sent = await self.sender(chat_id, text, reply_to)
         if sent is not None:
             trace["message_id"] = sent.get("message_id")
@@ -547,4 +740,4 @@ class InitiativeService:
                 reply_to_message_id=sent.get("reply_to_message_id"),
                 bot_username=sent.get("bot_username"),
             )
-        return InitiativeResult(SENT, text=text, reply_to=reply_to)
+        return result(SENT, reply_to)

@@ -32,7 +32,7 @@ from database.summary_repository import ChatSummaryRepository
 from services.chat_summary_service import ChatSummaryService
 from services.initiative_service import InitiativeService
 from database.initiative_repository import InitiativeRepository
-from bot.initiative_sender import create_initiative_sender
+from bot.initiative_sender import create_initiative_reactor, create_initiative_sender
 from services.thread_service import ThreadService
 from services.broadcast_service import BroadcastService
 from services.message_service import MessageService
@@ -245,6 +245,8 @@ async def main() -> None:
             overrides_provider=settings_service.group_overrides,
             active_chats=initiative_chats,
         )
+        # A new interval, active hours or trigger plans the next attempt anew
+        settings_service.add_scope_listener(initiative_service.on_setting_changed)
         
         logger.info("Initializing bot and dispatcher...")
         bot = Bot(
@@ -262,6 +264,9 @@ async def main() -> None:
         openai_client.bot_user_id = bot.id
         people_service.excluded_user_ids.add(bot.id)
         initiative_service.sender = create_initiative_sender(
+            bot, config, settings_service, admin_service
+        )
+        initiative_service.reactor = create_initiative_reactor(
             bot, config, settings_service, admin_service
         )
         

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from bot.initiative_text import run_result_text, status_lines
+from bot.initiative_text import preview_lines, run_result_text, status_lines
 from database.connection import DatabaseConnection
 from database.initiative_repository import InitiativeRepository
 from database.models import InitiativeStateModel, MessageModel
@@ -106,7 +106,17 @@ class TestParseAnswer:
 
     def test_json_reply(self):
         assert self.parse('{"action": "reply", "reply_to": "#42", "text": " привет "}') == {
-            "action": "reply", "reply_to": 42, "text": "привет", "score": None, "reason": ""}
+            "action": "reply", "reply_to": 42, "text": "привет", "score": None, "reason": "",
+            "emoji": ""}
+
+    def test_reaction(self):
+        decision = self.parse('{"score": 7, "action": "react", "reply_to": 5, "emoji": "❤️", '
+                              '"text": "лишнее"}')
+        assert decision["action"] == "react" and decision["emoji"] == "❤"
+        assert decision["reply_to"] == 5 and decision["text"] == ""
+        # Not a Telegram reaction, or no target: unusable
+        assert self.parse('{"action": "react", "reply_to": 5, "emoji": "🦖"}') is None
+        assert self.parse('{"action": "react", "emoji": "🔥"}') is None
 
     def test_score_and_reason(self):
         decision = self.parse('{"score": "7/10", "reason": " смешно ", "action": "post", '
@@ -223,6 +233,7 @@ class FakeRepo:
         self.others_count = 100
         self.count_after = []
         self.log = []
+        self.info = {}
 
     async def get_all(self):
         return [copy.copy(row) for row in self.rows.values()]
@@ -242,6 +253,9 @@ class FakeRepo:
 
     async def add_log(self, entry):
         self.log.append(entry)
+
+    async def messages_info(self, chat_id, ids):
+        return {i: self.info[i] for i in ids if i in self.info}
 
     async def recent_log(self, chat_id=None, limit=10):
         rows = [e for e in reversed(self.log) if chat_id is None or e.chat_id == chat_id]
@@ -275,13 +289,14 @@ def _service(overrides=None, decision=None, chats=(GROUP,), **config):
     async def active():
         return list(chats)
 
+    reactor = AsyncMock(return_value=True)
     service = InitiativeService(
         repo, messages, client, analysis, SimpleNamespace(**values),
         overrides_provider=lambda chat_id: dict(overrides or {}),
-        active_chats=active, sender=sender, rng=random.Random(1),
+        active_chats=active, sender=sender, rng=random.Random(1), reactor=reactor,
     )
     return SimpleNamespace(service=service, repo=repo, client=client, analysis=analysis,
-                           sender=sender, messages=messages)
+                           sender=sender, messages=messages, reactor=reactor)
 
 
 @pytest.mark.unit
@@ -504,6 +519,194 @@ class TestAttempt:
         assert env.repo.rows[GROUP].last_result == ini.FAILED_ERROR
 
 
+def _sent_log(reply_to=None, text="старая шутка", result=ini.SENT, minutes=0):
+    from database.models import InitiativeLogModel
+    return InitiativeLogModel(chat_id=GROUP, created_at=NOON - timedelta(hours=1, minutes=minutes),
+                              result=result, requested="reply", text=text, reply_to=reply_to)
+
+
+@pytest.mark.unit
+class TestReschedule:
+    async def test_schedule_settings_plan_the_next_attempt_anew(self):
+        env = _service(initiative_interval_min=600, initiative_interval_max=600,
+                       initiative_active_hours="0-24")
+        await env.service.tick(now=NOON)
+        env.service.config.initiative_interval_min = 5
+        env.service.config.initiative_interval_max = 10
+        # Not a schedule setting: nothing changes
+        await env.service.on_setting_changed("initiative_min_score", None)
+        assert env.repo.rows[GROUP].next_at == NOON + timedelta(minutes=600)
+        # Another group's setting: this one stays
+        await env.service.on_setting_changed("initiative_interval_max", -1)
+        assert env.repo.rows[GROUP].next_at == NOON + timedelta(minutes=600)
+        await env.service.on_setting_changed("initiative_interval_max", GROUP)
+        real_now = datetime.now(timezone.utc)
+        assert env.repo.rows[GROUP].next_at <= real_now + timedelta(minutes=11)
+
+    async def test_global_change_and_reset_of_all_overrides(self):
+        env = _service()
+        await env.service.tick(now=NOON)
+        env.service.config.initiative_enabled = False
+        await env.service.on_setting_changed(None, None)
+        assert env.repo.rows[GROUP].next_at is None
+
+    async def test_settings_service_notifies_about_group_changes(self):
+        from tests.unit.test_group_settings import _service as settings_env
+
+        service, _, _ = settings_env()
+        calls = []
+
+        async def listener(key, chat_id):
+            calls.append((key, chat_id))
+        service.add_scope_listener(listener)
+        await service.set("initiative_interval_min", 30, chat_id=GROUP)
+        await service.reset("initiative_interval_min", chat_id=GROUP)
+        await service.set("initiative_interval_min", 40)
+        await service.reset_group(GROUP)
+        assert calls == [("initiative_interval_min", GROUP), ("initiative_interval_min", GROUP),
+                         ("initiative_interval_min", None), (None, GROUP)]
+
+
+@pytest.mark.unit
+class TestActivityTrigger:
+    async def test_waits_for_a_lively_chat_after_the_pause(self):
+        env = _service(initiative_trigger="activity", initiative_burst_messages=8,
+                       initiative_burst_minutes=10, initiative_min_new_messages=0)
+        await env.service.tick(now=NOON)
+        due = env.repo.rows[GROUP].next_at + timedelta(seconds=1)
+        env.repo.others_count = 7
+        await env.service.tick(now=due)
+        assert GROUP not in env.service._tasks
+        assert env.repo.count_after[-1] == due - timedelta(minutes=10)
+        status = await env.service.status(GROUP, now=due)
+        assert status["waiting"] is True
+        assert "Ждёт оживления чата: 8 сообщ. за 10 мин" in status_lines(status)
+        env.repo.others_count = 8
+        env.repo.other_last = due
+        await env.service.tick(now=due)
+        await env.service._tasks[GROUP]
+        env.sender.assert_awaited_once()
+
+    async def test_status_during_the_pause(self):
+        env = _service(initiative_trigger="activity")
+        await env.service.tick(now=NOON)
+        lines = status_lines(await env.service.status(GROUP, now=NOON))
+        assert any(line.startswith("Пауза до ") for line in lines)
+
+
+@pytest.mark.unit
+class TestPreview:
+    async def test_preview_sends_and_saves_nothing(self):
+        env = _service(decision={"action": "reply", "reply_to": 2, "text": "реплика",
+                                 "score": 8, "reason": "смешно"})
+        result = await env.service.run(GROUP, preview=True, now=NOON)
+        assert result.preview and result.code == ini.SENT and result.reply_to == 2
+        assert result.target == "@bob: текст" and result.score == 8
+        assert env.client.write_initiative.await_args.kwargs["allow_skip"] is True
+        env.sender.assert_not_awaited()
+        assert env.repo.log == [] and GROUP not in env.repo.rows
+        lines = preview_lines(result)
+        assert lines[:2] == ["👁 Предпросмотр, в группу ничего не отправлено",
+                             "Бот написал бы реплаем"]
+        assert "На сообщение @bob: текст" in lines and "«реплика»" in lines
+        assert "Оценка: 8/10 — смешно" in lines
+
+    async def test_preview_shows_a_low_score(self):
+        env = _service(decision={"action": "post", "reply_to": None, "text": "слабо",
+                                 "score": 4, "reason": "банально"})
+        result = await env.service.run(GROUP, preview=True, now=NOON)
+        assert result.code == ini.SKIP_LOW_SCORE
+        lines = preview_lines(result)
+        assert lines[1] == "Бот промолчал бы: оценка реплики ниже порога" and "«слабо»" in lines
+
+
+@pytest.mark.unit
+class TestReactions:
+    async def test_reaction_instead_of_a_message(self):
+        env = _service(initiative_reaction_share=100, decision={
+            "action": "react", "reply_to": 2, "emoji": "🔥", "text": "", "score": 7, "reason": "r"})
+        result = await env.service.run(GROUP, now=NOON)
+        assert env.client.write_initiative.await_args.kwargs["action"] == "react"
+        assert result.code == ini.REACTED
+        env.reactor.assert_awaited_once_with(GROUP, 2, "🔥")
+        env.sender.assert_not_awaited()
+        # Reactions count neither to the daily limit nor to the pause
+        state = env.repo.rows[GROUP]
+        assert state.day_count == 0 and state.last_post_at is None
+        [entry] = env.repo.log
+        assert entry.result == ini.REACTED and entry.text == "🔥" and entry.reply_to == 2
+
+    async def test_threshold_does_not_apply_to_reactions(self):
+        env = _service(initiative_reaction_share=100, initiative_min_score=7, decision={
+            "action": "react", "reply_to": 2, "emoji": "🤡", "text": "", "score": 5, "reason": "r"})
+        assert (await env.service.run(GROUP, now=NOON)).code == ini.REACTED
+        env.reactor.assert_awaited_once_with(GROUP, 2, "🤡")
+
+    async def test_reaction_to_an_unknown_message_fails(self):
+        env = _service(initiative_reaction_share=100, decision={
+            "action": "react", "reply_to": 3, "emoji": "🔥", "text": ""})
+        assert (await env.service.run(GROUP, now=NOON)).code == ini.FAILED_EMPTY
+        env.reactor.assert_not_awaited()
+
+    async def test_reaction_prompt(self):
+        client = _client('{"action": "react", "reply_to": 1, "emoji": "🤣"}')
+        decision = await client.write_initiative([_message(1)], action="react")
+        assert decision["emoji"] == "🤣"
+        system, user = (m["content"] for m in _request(client)["messages"])
+        assert '- "react"' in system and "🗿" in system and '- "post"' not in system
+        assert 'action "react"' in user
+
+
+@pytest.mark.unit
+class TestPeopleRules:
+    async def test_not_the_same_person_twice_in_a_row(self):
+        env = _service(decision={"action": "reply", "reply_to": 2, "text": "т"})
+        env.repo.log.append(_sent_log(reply_to=40))
+        env.repo.info = {40: {"user_id": 20, "username": "@bob", "text": "x",
+                              "reactions": {}, "replies": 0}}
+        result = await env.service.run(GROUP, now=NOON)
+        assert result.code == ini.SKIP_SAME_PERSON
+        blocked = env.client.write_initiative.await_args.kwargs["blocked"]
+        assert blocked == ["@bob (ты отвечал ему в прошлый раз)"]
+        env.client.write_initiative.return_value = {"action": "reply", "reply_to": 1, "text": "т"}
+        assert (await env.service.run(GROUP, now=NOON)).code == ini.SENT
+
+    async def test_excluded_people(self):
+        env = _service(initiative_excluded=["@Alice"],
+                       decision={"action": "reply", "reply_to": 1, "text": "т"})
+        assert (await env.service.run(GROUP, now=NOON)).code == ini.SKIP_EXCLUDED
+        assert env.client.write_initiative.await_args.kwargs["blocked"] == ["@alice"]
+        env.client.write_initiative.return_value = {
+            "action": "post", "reply_to": None, "text": "а вот @ALICE опять"}
+        assert (await env.service.run(GROUP, now=NOON)).code == ini.SKIP_EXCLUDED
+        env.client.write_initiative.return_value = {
+            "action": "reply", "reply_to": 2, "text": "т"}
+        assert (await env.service.run(GROUP, now=NOON)).code == ini.SENT
+        env.sender.assert_awaited_once()
+
+    async def test_excluded_by_id(self):
+        env = _service(initiative_excluded=["20"],
+                       decision={"action": "reply", "reply_to": 2, "text": "т"})
+        assert (await env.service.run(GROUP, now=NOON)).code == ini.SKIP_EXCLUDED
+
+    async def test_recent_own_messages_against_repeats(self):
+        env = _service()
+        for i in range(7):
+            env.repo.log.append(_sent_log(text=f"шутка {i}", minutes=10 - i))
+        env.repo.log.append(_sent_log(text="молчание", result=ini.SKIP_MODEL))
+        await env.service.run(GROUP, now=NOON)
+        recent = env.client.write_initiative.await_args.kwargs["recent_own"]
+        assert recent == ["шутка 6", "шутка 5", "шутка 4", "шутка 3", "шутка 2"]
+
+    async def test_prompt_blocks(self):
+        client = _client('{"action": "post", "text": "ок"}')
+        await client.write_initiative([_message(1)], action="post", recent_own=["было раз"],
+                                      blocked=["@alice"])
+        user = _request(client)["messages"][1]["content"]
+        assert "ТВОИ ПРОШЛЫЕ САМОСТОЯТЕЛЬНЫЕ РЕПЛИКИ" in user and "- было раз" in user
+        assert "НЕ ОТВЕЧАЙ ЭТИМ УЧАСТНИКАМ" in user and "- @alice" in user
+
+
 @pytest.mark.unit
 class TestHistory:
     async def test_sent_attempt_is_logged(self):
@@ -525,6 +728,26 @@ class TestHistory:
         await env.service.run(GROUP, now=NOON + timedelta(hours=1))
         assert [e.result for e in env.repo.log] == [ini.SKIP_MODEL, ini.SKIP_LOW_SCORE]
         assert env.repo.log[1].text == "так себе" and env.repo.log[1].message_id is None
+
+    async def test_history_shows_the_target_and_how_the_chat_met_it(self):
+        from bot.initiative_text import history_html, load_history
+
+        env = _service(decision={"action": "reply", "reply_to": 2, "text": "реплика"})
+        await env.service.run(GROUP, now=NOON)
+        env.repo.info = {
+            2: {"user_id": 20, "username": "@bob", "text": "исходная фраза", "reactions": {},
+                "replies": 0},
+            77: {"user_id": BOT_ID, "username": "@bot", "text": "реплика",
+                 "reactions": {"🤣": 1, "👍": 3}, "replies": 2},
+        }
+        [item] = await load_history(env.service, AsyncMock(), GROUP)
+        assert item["target"] == "@bob: исходная фраза"
+        assert item["feedback"] == "👍 3 · 🤣 1 · 💬 2"
+        text = history_html([item])
+        assert "↩️ @bob: исходная фраза" in text and "Чат: 👍 3 · 🤣 1 · 💬 2" in text
+        env.repo.info[77].update(reactions={}, replies=0)
+        [item] = await load_history(env.service, AsyncMock(), GROUP)
+        assert item["feedback"] == "без реакций и ответов"
 
     async def test_check_skips_are_not_logged(self):
         env = _service(initiative_active_hours="13-20")

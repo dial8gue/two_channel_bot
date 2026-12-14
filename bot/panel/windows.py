@@ -24,7 +24,8 @@ from aiogram_dialog.widgets.text import Format
 from bot.analysis_sender import start_analysis_in_background
 from bot.group_actions import leave_group
 from bot.initiative_text import (
-    history_html, load_history, run_result_text, status_lines as initiative_status_lines,
+    history_html, load_history, preview_lines, run_result_text,
+    status_lines as initiative_status_lines,
 )
 from bot.panel.states import Panel
 from bot.panel.widgets import (
@@ -799,6 +800,20 @@ async def on_group_initiative(callback: CallbackQuery, button: Button, manager: 
         _set_flash(manager, _err(_t(manager, "Не удалось, подробности в логах.")))
 
 
+async def on_group_initiative_preview(callback: CallbackQuery, button: Button,
+                                      manager: DialogManager):
+    """Preview: what the bot would write now; nothing goes to the group."""
+    chat_id = manager.dialog_data["chat_id"]
+    await callback.answer(_t(manager, "⏳ Пишу сообщение…"))
+    try:
+        result = await _data(manager, "initiative_service").run(chat_id, preview=True)
+        _set_flash(manager, "\n".join(esc(line) for line in
+                                      preview_lines(result, panel_lang(manager))))
+    except Exception as e:
+        logger.error(f"Initiative preview failed in {chat_id}: {e}", exc_info=True)
+        _set_flash(manager, _err(_t(manager, "Не удалось, подробности в логах.")))
+
+
 async def _open_initiative_log(manager: DialogManager, chat_id: Optional[int], back: str) -> None:
     manager.dialog_data["log_chat"] = chat_id
     manager.dialog_data["log_back"] = back
@@ -1517,9 +1532,12 @@ def create_panel_dialog() -> Dialog:
             Button(Tr("📊 Анализ группы"), id="grp_an", on_click=on_group_analyze, when=F["found"]),
             Row(
                 Button(Tr("💭 Написать сейчас"), id="grp_init", on_click=on_group_initiative),
-                Button(Tr("📜 Инициативы"), id="grp_init_log", on_click=on_group_initiative_log),
+                Button(Tr("👁 Предпросмотр"), id="grp_init_prev",
+                       on_click=on_group_initiative_preview),
                 when=F["found"] & F["can_initiate"],
             ),
+            Button(Tr("📜 Инициативы"), id="grp_init_log", on_click=on_group_initiative_log,
+                   when=F["found"] & F["can_initiate"]),
             Button(Tr("🎛️ Настройки группы"), id="grp_settings", on_click=on_group_settings,
                    when=F["found"], style=PRIMARY),
             SwitchTo(Tr("🚪 Покинуть группу"), id="grp_leave", state=Panel.group_leave,

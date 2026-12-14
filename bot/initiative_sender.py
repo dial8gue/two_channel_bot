@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import ReplyParameters
+from aiogram.types import ReactionTypeEmoji, ReplyParameters
 
 from config.settings import Config
 from utils.i18n import resolve_lang, tr, ui_language_setting
@@ -67,3 +67,28 @@ def create_initiative_sender(bot: Bot, config: Config, settings_service, admin_s
         }
 
     return send
+
+
+def create_initiative_reactor(bot: Bot, config: Config, settings_service, admin_service):
+    """
+    Reactor for InitiativeService: an emoji reaction on a group message.
+    In debug mode the admin gets a note instead.
+    """
+    async def react(chat_id: int, message_id: int, emoji: str) -> bool:
+        if config.debug_mode:
+            lang = resolve_lang(ui_language_setting(settings_service))
+            group = await admin_service.get_group(chat_id)
+            title = group.title if group else str(chat_id)
+            await bot.send_message(
+                config.admin_id,
+                tr("💭 Инициатива в «{title}» (debug: реакция не поставлена)", lang, title=title)
+                + "\n" + tr("Реакция {emoji} на сообщение #{id}", lang, emoji=emoji, id=message_id),
+                parse_mode=None,
+            )
+            return False
+        await bot.set_message_reaction(
+            chat_id=chat_id, message_id=message_id, reaction=[ReactionTypeEmoji(emoji=emoji)],
+        )
+        return True
+
+    return react

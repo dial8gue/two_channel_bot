@@ -504,6 +504,9 @@ async function sectionScreen(sectionId, chatId) {
   return nodes;
 }
 
+/** Last initiative preview of each group: {chat_id: [lines]} (kept while the app is open). */
+const initiativePreviews = {};
+
 /** Latest initiative attempts of one group (chatId) or of all groups. */
 async function initiativeLogScreen(chatId) {
   const isGroup = chatId !== undefined && chatId !== null;
@@ -518,8 +521,10 @@ async function initiativeLogScreen(chatId) {
     section({ footer: t("Попытки, дошедшие до модели: отправленные сообщения и решения промолчать. Пропуски по расписанию и условиям сюда не попадают.") },
       ...data.items.map((item) => cell({
         // Text of the message (or the reason of silence) first, details below
-        title: [item.text ? `«${item.text}»` : "", item.reason].filter(Boolean).join("\n") || item.head,
-        subtitle: item.head,
+        title: [item.target ? `↩️ ${item.target}` : "", item.text ? `«${item.text}»` : "", item.reason]
+          .filter(Boolean).join("\n") || item.head,
+        subtitle: [item.head, item.feedback ? t("Чат: {feedback}", { feedback: item.feedback }) : ""]
+          .filter(Boolean).join(" · "),
         wrap: true,
       }))),
   ];
@@ -746,11 +751,21 @@ async function groupScreen(chatId) {
       .then((result) => { haptic(result.sent ? "success" : "warning"); toast(result.message); return refresh(); })
       .catch(showError);
   };
+  const preview = (button) => {
+    busy(button, () => api(`groups/${chatId}/initiative`, { preview: true }))
+      .then((result) => { initiativePreviews[chatId] = result.preview; haptic("success"); return refresh(); })
+      .catch(showError);
+  };
+  const shown = initiativePreviews[chatId];
   const initiativeSection = initiative ? section({
     footer: h("div", {}, ...initiative.lines.map((line) => h("div", {}, line))),
   },
   cell({ ...iconTitle(t("💭 Написать сейчас")), tone: "accent", onClick: writeNow }),
+  cell({ ...iconTitle(t("👁 Предпросмотр")), tone: "accent", onClick: preview }),
   navCell(t("📜 Инициативы"), () => initiativeLogScreen(chatId))) : null;
+  // The last preview stays on the screen until the next one
+  const previewSection = initiative && shown ? section({ header: shown[0] },
+    cell({ title: shown.slice(1).join("\n"), wrap: true })) : null;
 
   return [
     head(group.title, t("{count} сообщ. · {chat_id}", { count: group.messages, chat_id: group.chat_id })),
@@ -759,6 +774,7 @@ async function groupScreen(chatId) {
       : t("Выключенный бот не собирает сообщения и не отвечает в группе.") },
     toggleCell({ title: t("Бот активен в группе"), checked: group.enabled, onToggle: toggle })),
     initiativeSection,
+    previewSection,
     section({}, navCell(t("🎛️ Настройки группы"), () => groupSettingsScreen(chatId), { value: group.overridden || null })),
     section({}, cell({ ...iconTitle(t("🚪 Покинуть группу")), tone: "destructive", onClick: leave })),
   ];

@@ -5,9 +5,10 @@ and the chat-activity queries it needs.
 Schedule times are stored as UTC ISO strings. ``messages.timestamp`` is
 naive local time (see MessageRepository), so activity queries convert.
 """
+import json
 import logging
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from database.connection import DatabaseConnection
 from database.models import InitiativeLogModel, InitiativeStateModel
@@ -151,6 +152,41 @@ class InitiativeRepository:
             )
             for row in await cursor.fetchall()
         ]
+
+    async def messages_info(self, chat_id: int, message_ids) -> Dict[int, Dict[str, Any]]:
+        """
+        {message_id: {"user_id", "username", "text", "reactions", "replies"}} of saved
+        messages of the chat; "replies" = how many messages answer it.
+        """
+        ids = sorted({int(i) for i in message_ids if i is not None})
+        if not ids:
+            return {}
+        conn = await self.db_connection.get_connection()
+        marks = ",".join("?" * len(ids))
+        cursor = await conn.execute(
+            f"SELECT message_id, user_id, username, text, reactions FROM messages "
+            f"WHERE chat_id = ? AND message_id IN ({marks})",
+            (chat_id, *ids),
+        )
+        result: Dict[int, Dict[str, Any]] = {}
+        for row in await cursor.fetchall():
+            try:
+                reactions = json.loads(row["reactions"]) if row["reactions"] else {}
+            except ValueError:
+                reactions = {}
+            result[row["message_id"]] = {
+                "user_id": row["user_id"], "username": row["username"], "text": row["text"],
+                "reactions": reactions if isinstance(reactions, dict) else {}, "replies": 0,
+            }
+        cursor = await conn.execute(
+            f"SELECT reply_to_message_id AS id, COUNT(*) AS n FROM messages "
+            f"WHERE chat_id = ? AND reply_to_message_id IN ({marks}) GROUP BY reply_to_message_id",
+            (chat_id, *ids),
+        )
+        for row in await cursor.fetchall():
+            if row["id"] in result:
+                result[row["id"]]["replies"] = row["n"]
+        return result
 
     # ------------------------------------------------------------------ #
     # Chat activity                                                      #

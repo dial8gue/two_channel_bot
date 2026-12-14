@@ -21,8 +21,9 @@ from bot.analysis_sender import start_analysis_in_background
 from bot.broadcast_sender import delete_broadcast, start_broadcast
 from bot.group_actions import leave_group
 from bot.initiative_text import (
-    load_history, run_result_text, status_lines as initiative_status_lines,
+    load_history, preview_lines, run_result_text, status_lines as initiative_status_lines,
 )
+from services.initiative_service import REACTED
 from services.broadcast_service import AUDIENCES, MAX_TEXT_LENGTH, text_draft
 from services.settings_service import (
     GUEST_SCOPE, SECTIONS, SETTINGS_BY_KEY, THREADS_SCOPE, scope_allows, scope_name,
@@ -400,18 +401,24 @@ async def run_group_initiative(request: web.Request) -> web.Response:
     if service is None:
         return _fail(request, "Инициатива недоступна", status=404)
     lang = _lang(request)
+    body = await _json(request)
+    preview = body.get("preview") is True
     try:
-        result = await service.run(chat_id, force=True)
+        result = await service.run(chat_id, force=not preview, preview=preview)
     except Exception as e:
         logger.error(f"Initiative run failed in {chat_id}: {e}", exc_info=True)
         return _fail(request, "Не удалось, подробности в логах.", status=502)
     logger.info(
         "Initiative started from Mini App",
-        extra={"chat_id": chat_id, "result": result.code, "admin_id": request["user_id"]},
+        extra={"chat_id": chat_id, "result": result.code, "preview": preview,
+               "admin_id": request["user_id"]},
     )
     data = await _initiative_json(service, chat_id, lang)
+    if preview:
+        data["preview"] = preview_lines(result, lang)
+        return web.json_response(data)
     data.update({
-        "sent": result.sent,
+        "sent": result.sent or result.code == REACTED,
         "message": run_result_text(
             result.code, bool(getattr(deps.get("config"), "debug_mode", False)), lang,
         ),

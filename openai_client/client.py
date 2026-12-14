@@ -35,6 +35,8 @@ from .prompts import (
     INITIATIVE_POST,
     INITIATIVE_REPLY,
     INITIATIVE_SKIP,
+    INITIATIVE_REACT,
+    INITIATIVE_ALLOWED_REACTIONS,
     CHAT_SUMMARY_SYSTEM_PROMPT,
     SUMMARY_COMPRESS_SYSTEM_PROMPT,
     SUMMARY_SHORTER_NOTE,
@@ -1664,7 +1666,10 @@ class OpenAIClient:
         if not isinstance(data, dict):
             return None
         action = str(data.get("action") or "").strip().lower()
-        if action not in (INITIATIVE_REPLY, INITIATIVE_POST, INITIATIVE_SKIP):
+        emoji = data.get("emoji")
+        # Telegram reaction emoji are without the variation selector ("❤", not "❤️")
+        emoji = emoji.strip().replace("\ufe0f", "") if isinstance(emoji, str) else ""
+        if action not in (INITIATIVE_REPLY, INITIATIVE_POST, INITIATIVE_SKIP, INITIATIVE_REACT):
             action = INITIATIVE_REPLY if data.get("reply_to") else INITIATIVE_POST
         reply_to = None
         match = re.search(r"\d+", str(data.get("reply_to") or ""))
@@ -1672,7 +1677,11 @@ class OpenAIClient:
             reply_to = int(match.group(0))
         message = data.get("text")
         message = message.strip() if isinstance(message, str) else ""
-        if action != INITIATIVE_SKIP and not message:
+        if action == INITIATIVE_REACT:
+            if emoji not in INITIATIVE_ALLOWED_REACTIONS or reply_to is None:
+                return None
+            message = ""
+        elif action != INITIATIVE_SKIP and not message:
             return None
         score = None
         match = re.search(r"\d+(?:[.,]\d+)?", str(data.get("score") if data.get("score") is not None else ""))
@@ -1681,7 +1690,7 @@ class OpenAIClient:
         reason = data.get("reason")
         reason = reason.strip()[:300] if isinstance(reason, str) else ""
         return {"action": action, "reply_to": reply_to, "text": message,
-                "score": score, "reason": reason}
+                "score": score, "reason": reason, "emoji": emoji if action == INITIATIVE_REACT else ""}
 
     async def write_initiative(
         self,
@@ -1698,10 +1707,15 @@ class OpenAIClient:
         reply_authors: Optional[Dict[int, tuple]] = None,
         overrides: Optional[Mapping[str, Any]] = None,
         allow_reply: bool = True,
+        recent_own: Optional[List[str]] = None,
+        blocked: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Ask the model for a message the bot writes into the chat on its own.
         ``allow_reply`` = False: the prompt offers only separate messages.
+        ``action`` = INITIATIVE_REACT asks for an emoji reaction instead.
+        ``recent_own``: the bot's last own messages (against repeats);
+        ``blocked``: lines about people to leave alone.
 
         Args:
             messages: Last messages of the chat (the log the model sees)
@@ -1730,13 +1744,15 @@ class OpenAIClient:
                 genders_block=build_genders_block(genders),
                 aliases_block=build_aliases_block(aliases),
                 allow_reply=allow_reply,
+                recent_own=recent_own, blocked=blocked,
             )
             request_kwargs = {
                 "model": model or s.model,
                 "messages": [
                     {"role": "system",
                      "content": build_initiative_system_prompt(
-                         s.initiative_persona, allow_skip, allow_reply)},
+                         s.initiative_persona, allow_skip, allow_reply,
+                         allow_react=action == INITIATIVE_REACT)},
                     {"role": "user", "content": prompt},
                 ],
                 "max_tokens": int(max_tokens or s.inline_max_tokens),

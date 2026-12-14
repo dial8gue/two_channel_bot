@@ -157,6 +157,14 @@ class Config:
     initiative_allow_skip: bool = True
     # The model scores its own message 1-10; lower scores are not sent. 0 = off
     initiative_min_score: int = 7
+    # timer = at the scheduled moment; activity = after the pause, when the chat livens up
+    initiative_trigger: str = "timer"
+    initiative_burst_messages: int = 8  # messages from people ...
+    initiative_burst_minutes: int = 10  # ... within this many minutes
+    # % of attempts where the bot reacts to a message with an emoji instead of writing
+    initiative_reaction_share: int = 0
+    # People the bot never answers or mentions on its own: @usernames or ids
+    initiative_excluded: List[str] = field(default_factory=list)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -413,6 +421,11 @@ class Config:
         if mode not in ("mix", "reply", "post"):
             raise ValueError(f"INITIATIVE_MODE must be one of mix, reply, post, got: {mode}")
         values["initiative_mode"] = mode
+        trigger = (os.getenv("INITIATIVE_TRIGGER") or cls.initiative_trigger).strip().lower()
+        if trigger not in ("timer", "activity"):
+            raise ValueError(f"INITIATIVE_TRIGGER must be timer or activity, got: {trigger}")
+        values["initiative_trigger"] = trigger
+        values["initiative_excluded"] = cls.parse_providers(os.getenv("INITIATIVE_EXCLUDED"))
         limits = {
             # name: (minimum, maximum)
             "reply_share": (0, 100),
@@ -424,6 +437,9 @@ class Config:
             "cooldown_after_bot": (0, 7 * 24 * 60),
             "context_messages": (1, 500),
             "min_score": (0, 10),
+            "burst_messages": (1, 500),
+            "burst_minutes": (1, 24 * 60),
+            "reaction_share": (0, 100),
         }
         for name, (low, high) in limits.items():
             key = f"initiative_{name}"

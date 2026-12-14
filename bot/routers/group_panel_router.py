@@ -26,7 +26,8 @@ from aiogram.types import (
 from bot.analysis_sender import start_analysis_in_background
 from bot.filters.admin_filter import IsAdminFilter
 from bot.initiative_text import (
-    history_html, load_history, run_result_text, status_lines as initiative_status_lines,
+    history_html, load_history, preview_lines, run_result_text,
+    status_lines as initiative_status_lines,
 )
 from bot.panel.router import group_setting_payload
 from config.settings import Config
@@ -123,8 +124,9 @@ async def build_home(
     if initiative_service is not None:
         rows.append([
             _button(tr("💭 Написать сейчас", lang), _cb(chat_id, "iw")),
-            _button(tr("📜 Инициативы", lang), _cb(chat_id, "il")),
+            _button(tr("👁 Предпросмотр", lang), _cb(chat_id, "iv")),
         ])
+        rows.append([_button(tr("📜 Инициативы", lang), _cb(chat_id, "il"))])
     if settings_service is not None:
         own = len(settings_service.overridden_keys(chat_id))
         rows.append([_button(
@@ -638,6 +640,10 @@ def create_group_panel_router(config: Config) -> Router:
                 await callback.answer(tr("⏳ Пишу сообщение…", lang))
                 result = await initiative_service.run(chat_id, force=True)
                 note = run_result_text(result.code, bool(config.debug_mode), lang)
+            elif action == "iv" and initiative_service is not None:
+                await callback.answer(tr("⏳ Пишу сообщение…", lang))
+                result = await initiative_service.run(chat_id, preview=True)
+                note = "\n".join(_esc(line) for line in preview_lines(result, lang))
             elif action == "r":
                 hours, target = int(args[0]), args[1]
                 to_group = target == TARGET_CHAT

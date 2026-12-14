@@ -562,6 +562,55 @@ SETTINGS: List[SettingSpec] = [
         presets=(0, 5, 6, 7, 8), min_value=0, max_value=10,
         per_group=True,
     ),
+    SettingSpec(
+        key="initiative_trigger", label="Когда писать", section="initiative", kind=KIND_CHOICE,
+        getter=lambda t: _cfg(t, "initiative_trigger"),
+        setter=_set_attr("config", "initiative_trigger"),
+        help="По таймеру — в случайный момент между «Интервал от» и «Интервал до». "
+             "По оживлению — интервал становится минимальной паузой, а после неё бот ждёт, "
+             "пока чат оживится («Оживление: сообщений» за «Оживление: минут»).",
+        choices=(("timer", "По таймеру"), ("activity", "По оживлению чата")),
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_burst_messages", label="Оживление: сообщений", section="initiative",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_burst_messages"),
+        setter=_set_attr("config", "initiative_burst_messages"),
+        help="Для «По оживлению чата»: сколько сообщений людей должно появиться "
+             "за «Оживление: минут».",
+        unit="сообщ.", presets=(5, 8, 12, 20), min_value=1, max_value=500,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_burst_minutes", label="Оживление: минут", section="initiative",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_burst_minutes"),
+        setter=_set_attr("config", "initiative_burst_minutes"),
+        help="Для «По оживлению чата»: за какое время считать сообщения.",
+        unit="мин", presets=(5, 10, 15, 30), min_value=1, max_value=24 * 60,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_reaction_share", label="Доля реакций", section="initiative",
+        kind=KIND_INT,
+        getter=lambda t: _cfg(t, "initiative_reaction_share"),
+        setter=_set_attr("config", "initiative_reaction_share"),
+        help="Как часто вместо сообщения бот ставит эмодзи-реакцию на чью-то фразу. "
+             "Реакции не входят в суточный лимит и в «Паузу после бота», порог оценки "
+             "к ним не применяется. 0 — никогда.",
+        unit="%", presets=(0, 20, 40, 60), min_value=0, max_value=100,
+        per_group=True,
+    ),
+    SettingSpec(
+        key="initiative_excluded", label="Не трогать", section="initiative", kind=KIND_LIST,
+        getter=lambda t: list(getattr(t.config, "initiative_excluded", None) or []),
+        setter=_set_attr("config", "initiative_excluded"),
+        help="Кому бот сам не отвечает, не ставит реакции и кого не упоминает: @username "
+             "или числовой id через запятую. На вопросы этим людям бот отвечает как обычно.",
+        presets=((),), empty_label="никого",
+        per_group=True,
+    ),
     # --- Vision ---
     SettingSpec(
         key="vision_enabled", label="Распознавание", section="vision", kind=KIND_BOOL,
@@ -1103,7 +1152,9 @@ def display_value(spec: SettingSpec, value: Any, lang: str = LANG_RU) -> str:
     if kind == KIND_URL:
         return value or tr("стандартный OpenAI", lang)
     if kind == KIND_LIST:
-        return ", ".join(value) if value else tr("без ограничений", lang)
+        if not value:
+            return tr(spec.empty_label or "без ограничений", lang)
+        return ", ".join(value)
     if kind == KIND_FLOAT:
         return _format_number(float(value))
     if kind == KIND_TEXT:
@@ -1151,10 +1202,19 @@ class SettingsService:
         self._groups: Dict[int, Dict[str, Any]] = {}
         # Async callbacks called with the key after a global value changes
         self._listeners: List[Callable[[str], Awaitable[None]]] = []
+        # Async callbacks called with (key, chat_id) after any change: chat_id
+        # None = global, key None = all overrides of the scope were reset
+        self._scope_listeners: List[Callable[[Optional[str], Optional[int]], Awaitable[None]]] = []
 
     def add_listener(self, callback: Callable[[str], Awaitable[None]]) -> None:
         """Call ``await callback(key)`` after a global setting is changed or reset."""
         self._listeners.append(callback)
+
+    def add_scope_listener(
+        self, callback: Callable[[Optional[str], Optional[int]], Awaitable[None]],
+    ) -> None:
+        """Call ``await callback(key, chat_id)`` after a global or a group setting changes."""
+        self._scope_listeners.append(callback)
 
     async def _notify(self, key: str) -> None:
         for callback in self._listeners:
@@ -1162,6 +1222,14 @@ class SettingsService:
                 await callback(key)
             except Exception as e:
                 logger.error(f"Setting listener failed for {key}: {e}", exc_info=True)
+        await self._notify_scope(key, None)
+
+    async def _notify_scope(self, key: Optional[str], chat_id: Optional[int]) -> None:
+        for callback in self._scope_listeners:
+            try:
+                await callback(key, chat_id)
+            except Exception as e:
+                logger.error(f"Setting listener failed for {key} in {chat_id}: {e}", exc_info=True)
 
     async def load_all(self) -> None:
         """Apply values saved in the DB on top of the .env defaults."""
@@ -1337,6 +1405,7 @@ class SettingsService:
             "Group setting changed",
             extra={"chat_id": chat_id, "key": key, "value": display_value(spec, typed)},
         )
+        await self._notify_scope(key, chat_id)
         return typed
 
     async def toggle(self, key: str, chat_id: Optional[int] = None) -> bool:
@@ -1361,6 +1430,7 @@ class SettingsService:
                 if not values:
                     del self._groups[chat_id]
             logger.info("Group setting reset", extra={"chat_id": chat_id, "key": key})
+            await self._notify_scope(key, chat_id)
             return self.get(key)
         await self.config_repository.delete(key)
         default = self._defaults[key]
@@ -1377,6 +1447,7 @@ class SettingsService:
         await self.group_repository.delete_chat(chat_id)
         removed = len(self._groups.pop(chat_id, {}))
         logger.info("Group settings reset", extra={"chat_id": chat_id, "removed": removed})
+        await self._notify_scope(None, chat_id)
         return removed
 
     async def move_group(self, old_chat_id: int, new_chat_id: int) -> None:

@@ -349,6 +349,22 @@ def build_thread_summary_block(summary: str) -> str:
 INITIATIVE_REPLY = "reply"
 INITIATIVE_POST = "post"
 INITIATIVE_SKIP = "skip"
+INITIATIVE_REACT = "react"
+
+# Reactions Telegram allows bots to set (standard emoji list of the Bot API)
+INITIATIVE_ALLOWED_REACTIONS = frozenset((
+    "👍", "👎", "❤", "🔥", "🥰", "👏", "😁", "🤔", "🤯", "😱", "🤬", "😢", "🎉", "🤩", "🤮",
+    "💩", "🙏", "👌", "🕊", "🤡", "🥱", "🥴", "😍", "🐳", "❤‍🔥", "🌚", "🌭", "💯", "🤣", "⚡",
+    "🍌", "🏆", "💔", "🤨", "😐", "🍓", "🍾", "💋", "🖕", "😈", "😴", "😭", "🤓", "👻",
+    "👨‍💻", "👀", "🎃", "🙈", "😇", "😨", "🤝", "✍", "🤗", "🫡", "🎅", "🎄", "☃", "💅",
+    "🤪", "🗿", "🆒", "💘", "🙉", "🦄", "😘", "💊", "🙊", "😎", "👾", "🤷‍♂", "🤷", "🤷‍♀", "😡",
+))
+# The ones offered to the model (a shorter list it uses well)
+INITIATIVE_REACTION_CHOICES = (
+    "👍", "👎", "❤", "🔥", "🤣", "😁", "🤔", "🤯", "😱", "🤬", "😢", "🤮", "💩", "🙏", "👌",
+    "🤡", "🥱", "🥴", "🌚", "💯", "🏆", "💔", "🤨", "😐", "🖕", "😈", "😴", "😭", "🤓", "👀",
+    "🙈", "😇", "🤝", "🫡", "💅", "🤪", "🗿", "🙊", "😎", "🤷",
+)
 
 
 # A separate message must make sense without a reply (it is not attached to anything)
@@ -360,11 +376,12 @@ INITIATIVE_POST_RULE = (
 
 
 def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool = True,
-                                   allow_reply: bool = True) -> str:
+                                   allow_reply: bool = True, allow_react: bool = False) -> str:
     """
     System prompt for a message the bot writes into a group chat on its own.
 
     ``allow_reply`` = False: only separate messages ("Только сообщения" mode).
+    ``allow_react``: a reaction is asked for instead of a message.
     """
     if allow_reply:
         actions = (
@@ -377,6 +394,12 @@ def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool 
         actions = (
             '- "post" — отдельная реплика в чат по теме разговора; "reply_to" не нужен. '
             + INITIATIVE_POST_RULE
+        )
+    if allow_react:
+        actions = (
+            '- "react" — поставить эмодзи-реакцию на одно сообщение: в "reply_to" его номер, '
+            'в "emoji" ровно один эмодзи из списка: ' + " ".join(INITIATIVE_REACTION_CHOICES)
+            + '; "text" пустой. Реакция должна быть понятной и смешной именно к этому сообщению.'
         )
     if allow_skip:
         actions += '\n- "skip" — промолчать; "text" пустой.'
@@ -394,6 +417,9 @@ def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool 
 - шутку на эту тему уже кто-то сделал;
 - ты писал недавно (в конце лога есть сообщения автора «ТЫ (бот)»);
 - тема исчерпана: разговор затух или перешёл на другое."""
+    elif allow_react:
+        answer_format = '{{"action": "react", "reply_to": 123, "emoji": "🤣", "text": ""}}'
+        silence = ""
     else:
         answer_format = '{{"action": "reply", "reply_to": 123, "text": "текст сообщения"}}'
         silence = ""
@@ -429,8 +455,15 @@ def build_initiative_user_prompt(
     genders_block: str = "",
     aliases_block: str = "",
     allow_reply: bool = True,
+    recent_own: list[str] | None = None,
+    blocked: list[str] | None = None,
 ) -> str:
-    """User prompt: the chat log and which kind of message is wanted now."""
+    """
+    User prompt: the chat log and which kind of message is wanted now.
+
+    ``recent_own`` are the bot's last messages written on its own (against
+    repeats), ``blocked`` lines about people the bot must leave alone.
+    """
     parts = []
     if chat_summary:
         parts.append(
@@ -442,8 +475,22 @@ def build_initiative_user_prompt(
         if block:
             parts.append(f"\n{block}")
     parts.append(f"\nСЕЙЧАС: {now}")
+    if recent_own:
+        parts.append(
+            "\nТВОИ ПРОШЛЫЕ САМОСТОЯТЕЛЬНЫЕ РЕПЛИКИ В ЭТОМ ЧАТЕ (новые к ним не относятся; "
+            "не повторяй их шутки, ходы и начала фраз):\n"
+            + "\n".join(f"- {text}" for text in recent_own)
+        )
+    if blocked:
+        parts.append(
+            "\nНЕ ОТВЕЧАЙ ЭТИМ УЧАСТНИКАМ, НЕ СТАВЬ ИМ РЕАКЦИЙ И НЕ УПОМИНАЙ ИХ:\n"
+            + "\n".join(f"- {line}" for line in blocked)
+        )
     if action == INITIATIVE_REPLY:
         write = "ответить на одно сообщение из лога (action \"reply\"), лучше на одно из последних"
+    elif action == INITIATIVE_REACT:
+        write = ("поставить эмодзи-реакцию на одно сообщение из лога (action \"react\"), "
+                 "лучше на одно из последних")
     else:
         write = ("написать отдельную реплику в чат по теме разговора (action \"post\"), "
                  "понятную без реплая")
