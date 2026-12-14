@@ -82,7 +82,9 @@ def status_lines(status: Dict[str, Any], lang: str = LANG_RU) -> List[str]:
     if status["enabled"] and per_day:
         line = tr("😶 Реакции: сегодня {today}/{limit}", lang,
                   today=status.get("reactions_today", 0), limit=per_day)
-        if status.get("next_reaction_at"):
+        if status.get("reaction_waiting"):
+            line += ", " + tr("следующая ждёт сообщений в чате", lang)
+        elif status.get("next_reaction_at"):
             line += ", " + tr("следующая {time}", lang,
                               time=_when(status["next_reaction_at"], zone, lang))
         lines.append(line)

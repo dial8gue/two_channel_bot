@@ -1165,6 +1165,7 @@ EN = {
     'никого': 'nobody',
     '😶 Реакции: сегодня {today}/{limit}': '😶 Reactions: today {today}/{limit}',
     'следующая {time}': 'next {time}',
+    'следующая ждёт сообщений в чате': 'next one waits for messages in the chat',
     'Реакций в сутки': 'Reactions per day',
     'Эмодзи-реакции на чужие фразы сверх сообщений, по своему расписанию: равномерно в активные часы, только когда в чате кто-то писал за последние 15 минут. Не тратят попытки сообщений, суточный лимит и «Паузу после бота», порог оценки к ним не применяется. 0 — без реакций.': "Emoji reactions to other people's messages on top of the messages, on their own schedule: spread evenly over the active hours, only when someone wrote in the last 15 minutes. They use neither message attempts, nor the daily limit, nor the “Pause after the bot”, and the score threshold does not apply. 0 — no reactions.",
     'оживление тишины': 'livening up the silence',

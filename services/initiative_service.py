@@ -19,7 +19,7 @@ With the activity trigger the interval is only a pause: after it the
 scheduler waits until the chat livens up (burst of messages from people).
 Emoji reactions (``reactions_per_day``) have their own schedule on top of the
 messages (``run_reaction``): spread over the active hours, only when people
-wrote recently, without the messages' limit, pause and score threshold.
+wrote recently (a due reaction in a quiet chat waits for new messages), without the messages' limit, pause and score threshold.
 The bot never answers the same person twice in a row nor touches people from
 ``initiative_excluded``; the model also sees its last own messages against
 repeats. Changing a schedule setting plans the next attempt anew
@@ -371,6 +371,9 @@ class InitiativeService:
             "reactions_per_day": int(s.reactions_per_day or 0),
             "reactions_today": state.reaction_count if state.day == self._today(now, s) else 0,
             "next_reaction_at": state.next_reaction_at if s.enabled else None,
+            # The reaction is due, but the chat is quiet: waits for people to write
+            "reaction_waiting": bool(s.enabled and state.next_reaction_at is not None
+                                     and state.next_reaction_at <= now),
         }
 
     async def on_setting_changed(self, key: Optional[str], chat_id: Optional[int]) -> None:
@@ -482,6 +485,9 @@ class InitiativeService:
             return
         key = ("reaction", chat_id)  # separate task slot of the group's reactions
         if state.next_reaction_at > now or key in self._tasks:
+            return
+        if self.in_active_hours(now, s) and not await self._reaction_fresh(chat_id, now):
+            # A quiet chat keeps the due reaction until people write (not a lost slot)
             return
         task = asyncio.create_task(self._scheduled_run(chat_id, now, reaction=True))
         self._tasks[key] = task
@@ -677,10 +683,14 @@ class InitiativeService:
         today = state.reaction_count if state.day == self._today(now, s) else 0
         if today >= int(s.reactions_per_day):
             return SKIP_LIMIT
-        last = await self.repository.last_other_message_at(chat_id, self._bot_id())
-        if last is None or now - last > timedelta(minutes=REACTION_FRESH_MINUTES):
+        if not await self._reaction_fresh(chat_id, now):
             return SKIP_QUIET
         return None
+
+    async def _reaction_fresh(self, chat_id: int, now: datetime) -> bool:
+        """People wrote within REACTION_FRESH_MINUTES: there is something to react to."""
+        last = await self.repository.last_other_message_at(chat_id, self._bot_id())
+        return last is not None and now - last <= timedelta(minutes=REACTION_FRESH_MINUTES)
 
     @staticmethod
     def _reply_target(decision: Dict[str, Any], s: SimpleNamespace, messages, people) -> Optional[int]:

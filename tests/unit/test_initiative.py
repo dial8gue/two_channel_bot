@@ -773,6 +773,29 @@ class TestReactions:
         await env.service.tick(now=due)
         assert env.repo.rows[GROUP].next_reaction_at is None
 
+    async def test_due_reaction_waits_for_a_fresh_message(self):
+        env = _service(initiative_reactions_per_day=13, initiative_active_hours="10-23",
+                       decision=dict(self.REACT))
+        await env.service.tick(now=NOON)
+        state = env.repo.rows[GROUP]
+        planned = state.next_reaction_at
+        due = planned + timedelta(minutes=40)
+        # Quiet chat: no attempt, the slot is kept (not moved forward)
+        env.repo.other_last = due - timedelta(minutes=30)
+        await env.service.tick(now=due)
+        assert ("reaction", GROUP) not in env.service._tasks
+        assert env.repo.rows[GROUP].next_reaction_at == planned
+        status = await env.service.status(GROUP, now=due)
+        assert status["reaction_waiting"] is True
+        assert any("следующая ждёт сообщений в чате" in line for line in status_lines(status))
+        # Someone writes: the waiting reaction goes
+        later = due + timedelta(minutes=5)
+        env.repo.other_last = later - timedelta(minutes=1)
+        await env.service.tick(now=later)
+        await env.service._tasks[("reaction", GROUP)]
+        env.reactor.assert_awaited_once()
+        assert env.repo.rows[GROUP].next_reaction_at > later
+
     async def test_status_line(self):
         env = _service(initiative_reactions_per_day=5, decision=dict(self.REACT))
         await env.service.run_reaction(GROUP, now=NOON)
