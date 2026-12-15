@@ -486,11 +486,21 @@ def build_initiative_system_prompt(persona: str | None = None, allow_skip: bool 
         actions = (
             '- "react" — поставить эмодзи-реакцию на одно сообщение: в "reply_to" его номер, '
             'в "emoji" ровно один эмодзи из списка: ' + " ".join(INITIATIVE_REACTION_CHOICES)
-            + '; "text" пустой. Реакция должна быть понятной и смешной именно к этому сообщению.'
+            + '; "text" пустой. Реакция должна быть понятной и смешной именно к этому сообщению.\n'
+            'Сейчас можно ТОЛЬКО поставить реакцию или промолчать: текст в чат не отправится, '
+            '"reply" и "post" здесь запрещены.'
         )
     if allow_skip:
         actions += '\n- "skip" — промолчать; "text" пустой.'
+        # The example of a reaction slot shows a reaction: with the message
+        # example the model often wrote a text instead of an emoji
         answer_format = (
+            '{{"score": 6, "reason": "почему", "action": "react", "reply_to": 123, '
+            '"emoji": "🤣", "text": ""}}\n'
+            "Порядок полей важен: сначала выбери сообщение и реакцию и оцени её, потом решай.\n"
+            '- "score" — насколько реакция смешная и к месту, от 1 до 10.\n'
+            '- "reason" — одной короткой фразой, почему такая оценка.'
+        ) if allow_react else (
             '{{"score": 4, "reason": "почему", "action": "skip", "reply_to": null, "text": ""}}\n'
             "Порядок полей важен: сначала придумай реплику и оцени её, потом решай.\n"
             '- "score" — насколько твоя реплика смешная и к месту, от 1 до 10. Оценивай '
@@ -572,8 +582,9 @@ def build_initiative_user_prompt(
     elif action == INITIATIVE_REPLY:
         write = "ответить на одно сообщение из лога (action \"reply\"), лучше на одно из последних"
     elif action == INITIATIVE_REACT:
-        write = ("поставить эмодзи-реакцию на одно сообщение из лога (action \"react\"), "
-                 "лучше на одно из последних")
+        write = ("поставить эмодзи-реакцию на одно сообщение из лога (action \"react\", "
+                 "эмодзи в \"emoji\", \"text\" пустой), лучше на одно из последних; "
+                 "текст сейчас не отправится, \"reply\" и \"post\" не подходят")
     else:
         write = ("написать отдельную реплику в чат по теме разговора (action \"post\"), "
                  "понятную без реплая")

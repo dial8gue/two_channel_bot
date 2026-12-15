@@ -1071,6 +1071,8 @@ EN = {
     'нет сообщений в базе': 'no messages in the database',
     'модель решила промолчать': 'the model chose to stay silent',
     'модель не дала текста': 'the model returned no text',
+    'модель написала текст вместо реакции': 'the model wrote a text instead of a reaction',
+    'модель не выбрала реакцию': 'the model picked no reaction',
     'инициатива выключена': 'initiative is off',
     'попытка уже идёт': 'an attempt is already running',
     '💭 Инициатива: {state}, сегодня {today}': '💭 Initiative: {state}, today {today}',

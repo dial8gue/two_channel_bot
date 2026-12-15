@@ -117,6 +117,9 @@ SKIP_NO_MESSAGES = "no_messages"
 SKIP_MODEL = "model_skip"
 SKIP_LOW_SCORE = "low_score"
 FAILED_EMPTY = "empty"
+# Reaction slot: the model wrote a text (never sent) or gave no usable reaction
+FAILED_TEXT_NOT_REACTION = "text_not_reaction"
+FAILED_NO_REACTION = "no_reaction"
 FAILED_ERROR = "error"
 SKIP_DISABLED = "disabled"
 BUSY = "busy"
@@ -824,7 +827,8 @@ class InitiativeService:
             **extra,
         )
         if decision is None:
-            return InitiativeResult(FAILED_EMPTY, preview=preview)
+            return InitiativeResult(FAILED_NO_REACTION if reaction else FAILED_EMPTY,
+                                    preview=preview)
         score = decision.get("score")
         emoji = decision.get("emoji") or ""
         text = emoji if decision["action"] == INITIATIVE_REACT else decision["text"]
@@ -852,7 +856,7 @@ class InitiativeService:
             return result(SKIP_MODEL)
         if reaction and decision["action"] != INITIATIVE_REACT:
             # A reaction slot never turns into a message
-            return result(FAILED_EMPTY)
+            return result(FAILED_TEXT_NOT_REACTION)
         threshold = int(s.min_score or 0)
         # A missing score (the model ignored the field) does not block the message.
         # Reactions are light and get lower scores: the threshold is for messages only
@@ -863,7 +867,7 @@ class InitiativeService:
         if decision["action"] == INITIATIVE_REACT:
             target = by_id.get(decision.get("reply_to"))
             if target is None:
-                return result(FAILED_EMPTY)
+                return result(FAILED_NO_REACTION)
             trace["reply_to"] = target.message_id
             if target.user_id in names:
                 return result(blocked_code(target.user_id), target.message_id)

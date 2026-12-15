@@ -37,6 +37,10 @@ def result_reason(code: str, lang: str = LANG_RU) -> str:
         return tr("человек из «Не трогать»", lang)
     if code == initiative.FAILED_EMPTY:
         return tr("модель не дала текста", lang)
+    if code == initiative.FAILED_TEXT_NOT_REACTION:
+        return tr("модель написала текст вместо реакции", lang)
+    if code == initiative.FAILED_NO_REACTION:
+        return tr("модель не выбрала реакцию", lang)
     if code == initiative.SKIP_DISABLED:
         return tr("инициатива выключена", lang)
     if code == initiative.BUSY:

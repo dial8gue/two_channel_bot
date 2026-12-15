@@ -741,8 +741,26 @@ class TestReactions:
     async def test_reaction_slot_never_sends_a_message(self):
         env = _service(initiative_reactions_per_day=5, decision={
             "action": "reply", "reply_to": 2, "text": "текст"})
-        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.FAILED_EMPTY
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.FAILED_TEXT_NOT_REACTION
         env.sender.assert_not_awaited()
+        [entry] = env.repo.log
+        assert entry.result == ini.FAILED_TEXT_NOT_REACTION
+        env = _service(initiative_reactions_per_day=5)
+        env.client.write_initiative.return_value = None
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.FAILED_NO_REACTION
+
+    def test_reaction_prompt_asks_only_for_a_reaction(self):
+        from openai_client.prompts import (build_initiative_system_prompt,
+                                           build_initiative_user_prompt)
+        system = build_initiative_system_prompt(allow_skip=True, allow_react=True)
+        assert '"action": "react"' in system and '"emoji"' in system
+        assert "придумай реплику" not in system and "запрещены" in system
+        assert '"reply" —' not in system and '"post" —' not in system
+        user = build_initiative_user_prompt("#1 [x] a: b", "react", "now", allow_skip=True)
+        assert "не отправится" in user
+        # Messages keep the old format
+        message = build_initiative_system_prompt(allow_skip=True)
+        assert "придумай реплику" in message and '"emoji"' not in message
 
     async def test_threshold_does_not_apply_to_reactions(self):
         env = _service(initiative_reactions_per_day=5, initiative_min_score=7,
@@ -752,7 +770,7 @@ class TestReactions:
 
     async def test_reaction_to_an_unknown_message_fails(self):
         env = _service(initiative_reactions_per_day=5, decision={**self.REACT, "reply_to": 3})
-        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.FAILED_EMPTY
+        assert (await env.service.run_reaction(GROUP, now=NOON)).code == ini.FAILED_NO_REACTION
         env.reactor.assert_not_awaited()
 
     async def test_tick_schedules_reactions_separately(self):
